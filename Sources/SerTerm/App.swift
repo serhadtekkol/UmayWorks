@@ -10,6 +10,14 @@ enum SerTermEntry {
     static func main() {
         if CommandLine.arguments.contains("--self-test") {
             SelfTest.runAllAndExit()
+        } else if CommandLine.arguments.contains("--usage-probe") {
+            // Prints quota windows from the direct sources (no CodexBar); never prints tokens.
+            for (provider, entry) in DirectUsageService.fetchAll().sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                for w in entry.orderedWindows {
+                    print("\(provider.rawValue)\t\(w.displayLabel)\tused \(w.usedPercent)%\treset \(w.resetDate.map { "\($0)" } ?? "-")")
+                }
+            }
+            exit(0)
         } else {
             SerTermApp.main()
         }
@@ -950,6 +958,7 @@ enum SelfTest {
         testClaudeUsageSummation()
         testCodexTokenCountParsing()
         testCodexBarUsageParsing()
+        testDirectUsageParsing()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -962,6 +971,24 @@ enum SelfTest {
             fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testDirectUsageParsing() {
+        let claude = Data(#"{"five_hour":{"utilization":19.7,"resets_at":"2026-12-09T21:39:59.827628+00:00"},"seven_day":{"utilization":4.4,"resets_at":"2026-12-14T08:59:59+00:00"},"seven_day_opus":null}"#.utf8)
+        let cw = DirectUsageService.parseClaudeUsage(claude) ?? []
+        expect(cw.count == 2, "Claude oauth usage: expected 2 windows, got \(cw.count)")
+        expect(cw.first?.windowMinutes == 300 && cw.first?.usedPercent == 19.7, "Claude 5h window parsed wrong")
+        expect(cw.last?.windowMinutes == 10080 && cw.last?.resetDate != nil, "Claude weekly window parsed wrong")
+
+        let codex: [String: Any] = ["id": 2, "result": ["rateLimits": [
+            "primary": ["usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1796866601],
+            "secondary": ["usedPercent": 6, "windowDurationMins": 10080, "resetsAt": 1796968810],
+        ]]]
+        let xw = DirectUsageService.parseCodexRateLimits(codex) ?? []
+        expect(xw.count == 2, "Codex rateLimits: expected 2 windows, got \(xw.count)")
+        expect(xw.last?.usedPercent == 6 && xw.last?.resetDate == Date(timeIntervalSince1970: 1796968810),
+               "Codex weekly window parsed wrong")
+        expect(DirectUsageService.parseClaudeUsage(Data("{}".utf8))?.isEmpty == true, "Empty Claude body must give no windows")
     }
 
     private static func testClaudePathEncodingAndDetection() {

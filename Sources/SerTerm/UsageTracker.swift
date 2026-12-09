@@ -990,9 +990,10 @@ enum CodexBarUsageService {
     /// and one stalled provider would otherwise block the whole panel.
     static func fetchTracked(
         cliPath: String = defaultCLIPath,
-        timeout: TimeInterval = defaultTimeout
+        timeout: TimeInterval = defaultTimeout,
+        providers: [UsageProvider] = UsageProvider.allCases
     ) -> FetchResult? {
-        let providers = UsageProvider.allCases
+        guard !providers.isEmpty else { return nil }
         var results = [FetchResult?](repeating: nil, count: providers.count)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: providers.count) { i in
@@ -1297,18 +1298,22 @@ final class UsageViewModel: ObservableObject {
 
         let scanner = claudeScanner
         refreshTask = Task.detached(priority: .utility) { [weak self] in
+            // Direct sources first (same endpoints CodexBar uses); CodexBar only fills the gaps.
+            let direct = DirectUsageService.fetchAll()
+            let missing = UsageProvider.allCases.filter { direct[$0] == nil }
             let codexBarAvailable = CodexBarUsageService.isAvailable()
             let codexBarResult: CodexBarUsageService.FetchResult? = codexBarAvailable
-                ? CodexBarUsageService.fetchTracked()
+                ? CodexBarUsageService.fetchTracked(providers: missing)
                 : nil
 
             guard !Task.isCancelled else { return }
 
-            let codexBarSucceeded = codexBarResult != nil
-            let claudeEntry = codexBarResult?.entriesByProvider[.claude]
-            let codexEntry = codexBarResult?.entriesByProvider[.codex]
-            let agyEntry = codexBarResult?.entriesByProvider[.antigravity]
-            let geminiEntry = codexBarResult?.entriesByProvider[.gemini]
+            let codexBarSucceeded = codexBarResult != nil || missing.isEmpty
+            let entries = direct.merging(codexBarResult?.entriesByProvider ?? [:]) { current, _ in current }
+            let claudeEntry = entries[.claude]
+            let codexEntry = entries[.codex]
+            let agyEntry = entries[.antigravity]
+            let geminiEntry = entries[.gemini]
 
             let needLocalClaude = !(claudeEntry?.hasUsage ?? false)
             let needLocalCodex = !(codexEntry?.hasUsage ?? false)
@@ -1362,7 +1367,7 @@ final class UsageViewModel: ObservableObject {
         periodicTask?.cancel()
         periodicTask = Task { [weak self] in
             while !Task.isCancelled {
-                let intervalSeconds: Int = CodexBarUsageService.isAvailable() ? 300 : 60
+                let intervalSeconds = 180 // gentle on api.anthropic.com; manual refresh is instant
                 try? await Task.sleep(for: .seconds(intervalSeconds))
                 guard !Task.isCancelled else { break }
                 self?.refresh()
