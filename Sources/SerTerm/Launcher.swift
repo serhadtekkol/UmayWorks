@@ -90,7 +90,7 @@ enum Launcher {
     ) -> Set<String> {
         let fm = FileManager.default
         let baseDir = claudeProjectsDir
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+            ?? FileManager.userHome.appendingPathComponent(".claude/projects", isDirectory: true)
 
         guard let entries = try? fm.contentsOfDirectory(
             at: baseDir,
@@ -135,7 +135,7 @@ enum Launcher {
     /// Resolves VS Code via `code` CLI or `/Applications/Visual Studio Code.app`.
     static func resolveVSCode(
         searchPaths: [String]? = nil,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.userHome
     ) -> (binaryPath: String?, appURL: URL?) {
         let binary = resolveBinary("code", searchPaths: searchPaths, homeDirectory: homeDirectory)
         let appURL: URL? = FileManager.default.fileExists(atPath: vsCodeAppURL.path) ? vsCodeAppURL : nil
@@ -147,7 +147,7 @@ enum Launcher {
     static func resolveBinary(
         _ name: String,
         searchPaths: [String]? = nil,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.userHome
     ) -> String? {
         let fm = FileManager.default
         let dirs = searchPaths ?? loginShellSearchPaths(homeDirectory: homeDirectory)
@@ -225,7 +225,7 @@ enum Launcher {
 
     /// Environment dictionary enriched with login shell search paths for background CLI subprocesses.
     static func processEnvironmentDictionary(
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.userHome
     ) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let searchPaths = loginShellSearchPaths(homeDirectory: homeDirectory)
@@ -336,5 +336,15 @@ enum Launcher {
             return nil
         }
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension FileManager {
+    /// Honors `$HOME` like other Unix tools (homeDirectoryForCurrentUser ignores it).
+    static var userHome: URL {
+        if let home = ProcessInfo.processInfo.environment["HOME"], !home.isEmpty {
+            return URL(fileURLWithPath: home, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
     }
 }

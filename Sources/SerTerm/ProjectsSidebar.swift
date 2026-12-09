@@ -590,7 +590,7 @@ struct ProjectsSidebar: View {
                     .foregroundStyle(.secondary)
                 if viewModel.searchQuery.isEmpty {
                     Text(viewModel.rootURL.path.replacingOccurrences(
-                        of: FileManager.default.homeDirectoryForCurrentUser.path,
+                        of: FileManager.userHome.path,
                         with: "~"
                     ))
                     .font(.system(size: 11, design: .monospaced))

@@ -200,7 +200,7 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
     }
 
     static func displayTitle(forPath path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let home = FileManager.userHome.standardizedFileURL.path
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
         if standardized == home {
             return "~"
@@ -345,7 +345,7 @@ final class TabStore: ObservableObject {
 
     @discardableResult
     func openNewTerminalTab(directory: String? = nil, projectName: String? = nil) -> TerminalTab {
-        let targetDir = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let targetDir = directory ?? FileManager.userHome.path
         let spec = Launcher.terminalLaunchSpec(directory: targetDir)
         return appendTab(
             projectName: projectName,

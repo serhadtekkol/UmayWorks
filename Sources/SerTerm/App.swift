@@ -788,7 +788,7 @@ struct SettingsView: View {
         let resolvedFont = Font(settings.terminalFont)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("~/Projeler/serterm")
+                Text("~/Projeler/umayworks")
                     .foregroundStyle(activeVariant.accentColor)
                 Text("$")
                     .foregroundStyle(activeVariant.foregroundColor.opacity(0.65))
@@ -837,7 +837,7 @@ private struct ThemePreviewCard: View {
                         Text("$")
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .foregroundStyle(variant.accentColor)
-                        Text("echo serterm")
+                        Text("echo umayworks")
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(variant.foregroundColor)
                             .lineLimit(1)
@@ -956,10 +956,10 @@ enum SelfTest {
         testV6ProjectsPanel()
 
         if failures.isEmpty {
-            print("SerTerm self-test passed (all checks OK).")
+            print("UmayWorks self-test passed (all checks OK).")
             exit(0)
         } else {
-            fputs("SerTerm self-test failed with \(failures.count) error(s).\n", stderr)
+            fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
     }

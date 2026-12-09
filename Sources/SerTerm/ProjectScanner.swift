@@ -141,7 +141,7 @@ enum ProjectScanner {
 
     /// Returns `~/Projeler` (falling back to `~/projeler` on case-sensitive volumes if needed).
     static func defaultRootURL() -> URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = FileManager.userHome
         let capitalized = home.appendingPathComponent("Projeler", isDirectory: true)
         if FileManager.default.fileExists(atPath: capitalized.path) {
             return capitalized

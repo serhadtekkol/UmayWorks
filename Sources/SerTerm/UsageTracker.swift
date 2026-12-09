@@ -524,7 +524,7 @@ final class ClaudeUsageScanner: @unchecked Sendable {
     private var fileCache: [String: CachedFile] = [:]
 
     static func defaultProjectsDirectory() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        FileManager.userHome
             .appendingPathComponent(".claude/projects", isDirectory: true)
     }
 
@@ -751,7 +751,7 @@ enum CodexUsageService {
     private static let tokenCountNeedle = Data("\"token_count\"".utf8)
 
     static func defaultCodexDirectory() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        FileManager.userHome
             .appendingPathComponent(".codex", isDirectory: true)
     }
 
@@ -986,9 +986,30 @@ enum CodexBarUsageService {
 
     /// Runs `CodexBarCLI usage --provider all --json` in the background.
     /// Exit code 1 occurs when any provider fails — stdout is still parsed.
-    static func fetch(
+    /// Queries only the providers we show, in parallel: `--provider all` asks 100+ providers
+    /// and one stalled provider would otherwise block the whole panel.
+    static func fetchTracked(
         cliPath: String = defaultCLIPath,
         timeout: TimeInterval = defaultTimeout
+    ) -> FetchResult? {
+        let providers = UsageProvider.allCases
+        var results = [FetchResult?](repeating: nil, count: providers.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: providers.count) { i in
+            let r = fetch(cliPath: cliPath, timeout: timeout, provider: providers[i].rawValue)
+            lock.lock(); results[i] = r; lock.unlock()
+        }
+        let fetched = results.compactMap { $0 }
+        guard !fetched.isEmpty else { return nil }
+        var merged: [UsageProvider: CodexBarProviderEntry] = [:]
+        for r in fetched { merged.merge(r.entriesByProvider) { current, _ in current } }
+        return FetchResult(entriesByProvider: merged, exitCode: fetched.map(\.exitCode).max() ?? 0)
+    }
+
+    static func fetch(
+        cliPath: String = defaultCLIPath,
+        timeout: TimeInterval = defaultTimeout,
+        provider: String = "all"
     ) -> FetchResult? {
         guard isAvailable(cliPath: cliPath) else {
             return nil
@@ -996,7 +1017,7 @@ enum CodexBarUsageService {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)
-        process.arguments = ["usage", "--provider", "all", "--json"]
+        process.arguments = ["usage", "--provider", provider, "--json"]
         process.environment = Launcher.processEnvironmentDictionary()
         process.standardInput = FileHandle.nullDevice
 
@@ -1278,7 +1299,7 @@ final class UsageViewModel: ObservableObject {
         refreshTask = Task.detached(priority: .utility) { [weak self] in
             let codexBarAvailable = CodexBarUsageService.isAvailable()
             let codexBarResult: CodexBarUsageService.FetchResult? = codexBarAvailable
-                ? CodexBarUsageService.fetch()
+                ? CodexBarUsageService.fetchTracked()
                 : nil
 
             guard !Task.isCancelled else { return }
