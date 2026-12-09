@@ -1,0 +1,216 @@
+[
+ {
+  "version": "0.174.0",
+  "provider": "codex",
+  "pace": {
+   "secondary": {
+    "expectedUsedPercent": 66,
+    "stage": "farBehind",
+    "summary": "61% in reserve | Expected 66% used | Lasts until reset | 1.5\u00d7 headroom",
+    "deltaPercent": -61,
+    "willLastToReset": true
+   }
+  },
+  "credits": {
+   "events": [],
+   "balanceIsWorkspace": false,
+   "remaining": 0,
+   "updatedAt": "2026-12-08T21:23:30Z",
+   "creditsAvailable": false,
+   "balanceReadSucceeded": true
+  },
+  "source": "oauth",
+  "usage": {
+   "updatedAt": "2026-12-08T21:23:30Z",
+   "identity": {
+    "accountEmail": "user@example.com",
+    "loginMethod": "plus",
+    "providerID": "codex"
+   },
+   "loginMethod": "plus",
+   "planObservation": {
+    "source": "usage_response",
+    "observedAt": "2026-12-08T21:23:30Z",
+    "rawPlan": "plus"
+   },
+   "dataConfidence": "exact",
+   "accountEmail": "user@example.com",
+   "secondary": {
+    "resetsAt": "2026-12-11T06:00:10Z",
+    "usedPercent": 5,
+    "resetDescription": "Dec 11 at 9:00\u202fAM",
+    "windowMinutes": 10080
+   },
+   "providerCost": {
+    "period": "Extra usage",
+    "limit": 0,
+    "balanceUpdatedAt": "2026-12-08T21:23:30Z",
+    "used": 0,
+    "currencyCode": "Credits",
+    "updatedAt": "2026-12-08T21:23:30Z"
+   },
+   "codexResetCredits": {
+    "credits": [
+     {
+      "granted_at": "2026-11-12T21:19:03Z",
+      "reset_type": "codex_rate_limits",
+      "title": "Tam s\u0131f\u0131rlama (Haftal\u0131k + 5 saatlik)",
+      "status": "available",
+      "expires_at": "2026-12-12T21:19:03Z",
+      "id": "codex-reset-credit-v1-3aaa1ca66276226da34e6e17c499b58faab89ddf2a0aabebde2f93aae1650703",
+      "description": "Codex'i kulland\u0131\u011f\u0131n i\u00e7in te\u015fekk\u00fcrler! \u0130\u015flem limitini bir kez \u00fccretsiz yenileme hakk\u0131 kazand\u0131n."
+     },
+     {
+      "granted_at": "2026-11-26T04:44:35Z",
+      "reset_type": "codex_rate_limits",
+      "title": "Tam s\u0131f\u0131rlama (Haftal\u0131k + 5 saatlik)",
+      "status": "available",
+      "expires_at": "2026-12-26T04:44:35Z",
+      "id": "codex-reset-credit-v1-39b674b0dc6f72a0ceb121641dc8cd38ab31e1d13686b9dcf57d020360adc8e6",
+      "description": "Codex'i kulland\u0131\u011f\u0131n i\u00e7in te\u015fekk\u00fcrler! \u0130\u015flem limitini bir kez \u00fccretsiz yenileme hakk\u0131 kazand\u0131n."
+     }
+    ],
+    "availableCount": 2,
+    "updatedAt": "2026-12-08T21:23:30Z"
+   },
+   "primary": {
+    "resetsAt": "2026-12-09T02:23:29Z",
+    "usedPercent": 0,
+    "resetDescription": "5:23\u202fAM",
+    "windowMinutes": 300
+   },
+   "tertiary": null
+  },
+  "rateWindowLabels": {
+   "primary": "Session",
+   "secondary": "Weekly"
+  },
+  "resetCredits": {
+   "nextExpiresAt": "2026-12-12T21:19:03Z",
+   "available": 2
+  }
+ },
+ {
+  "pace": {
+   "primary": {
+    "summary": "7% in reserve | Expected 15% used | Lasts until reset",
+    "stage": "behind",
+    "willLastToReset": true,
+    "deltaPercent": -7,
+    "expectedUsedPercent": 15
+   },
+   "secondary": {
+    "summary": "21% in reserve | Expected 22% used | Lasts until reset",
+    "stage": "farBehind",
+    "willLastToReset": true,
+    "deltaPercent": -21,
+    "expectedUsedPercent": 22
+   }
+  },
+  "provider": "claude",
+  "source": "claude",
+  "usage": {
+   "updatedAt": "2026-12-08T21:23:39Z",
+   "identity": {
+    "providerID": "claude",
+    "accountEmail": "user@example.com",
+    "loginMethod": "Pro"
+   },
+   "loginMethod": "Pro",
+   "dataConfidence": "percentOnly",
+   "accountEmail": "user@example.com",
+   "secondary": {
+    "resetDescription": "Resets Dec 14 at 12pm (Europe/Istanbul)",
+    "usedPercent": 1,
+    "resetsAt": "2026-12-14T09:00:00Z",
+    "windowMinutes": 10080
+   },
+   "primary": {
+    "resetDescription": "Resets 4:40am (Europe/Istanbul)",
+    "usedPercent": 8,
+    "resetsAt": "2026-12-09T01:40:00Z",
+    "windowMinutes": 300
+   },
+   "tertiary": null
+  },
+  "rateWindowLabels": {
+   "primary": "Session",
+   "secondary": "Weekly"
+  }
+ },
+ {
+  "provider": "gemini",
+  "source": "auto",
+  "error": {
+   "kind": "provider",
+   "code": 1,
+   "message": "Not logged in to Gemini. Run 'gemini' in Terminal to authenticate."
+  }
+ },
+ {
+  "provider": "antigravity",
+  "source": "cli",
+  "usage": {
+   "primary": {
+    "resetDescription": "You have used some of your weekly limit, it will fully refresh in 4 days, 16 hours.",
+    "usedPercent": 12.534892559051514,
+    "resetsAt": "2026-12-13T13:51:53Z",
+    "windowMinutes": 10080
+   },
+   "secondary": {
+    "usedPercent": 0,
+    "resetsAt": "1970-01-01T00:00:00Z",
+    "windowMinutes": 300
+   },
+   "tertiary": null,
+   "extraRateWindows": [
+    {
+     "id": "antigravity-quota-summary-gemini-5h",
+     "window": {
+      "resetsAt": "2026-12-09T02:03:35Z",
+      "usedPercent": 7.2684526443481445,
+      "resetDescription": "You have used some of your 5-hour limit, it will fully refresh in 4 hours, 40 minutes.",
+      "windowMinutes": 300
+     },
+     "title": "Gemini 5-hour"
+    },
+    {
+     "id": "antigravity-quota-summary-gemini-weekly",
+     "window": {
+      "resetsAt": "2026-12-13T13:51:53Z",
+      "usedPercent": 12.534892559051514,
+      "resetDescription": "You have used some of your weekly limit, it will fully refresh in 4 days, 16 hours.",
+      "windowMinutes": 10080
+     },
+     "title": "Gemini weekly"
+    },
+    {
+     "id": "antigravity-quota-summary-3p-5h",
+     "window": {
+      "resetsAt": "1970-01-01T00:00:00Z",
+      "usedPercent": 0,
+      "windowMinutes": 300
+     },
+     "title": "Claude/GPT 5-hour"
+    },
+    {
+     "id": "antigravity-quota-summary-3p-weekly",
+     "window": {
+      "resetsAt": "1970-01-01T00:00:00Z",
+      "usedPercent": 0,
+      "windowMinutes": 10080
+     },
+     "title": "Claude/GPT weekly"
+    }
+   ],
+   "updatedAt": "2026-12-08T21:23:31Z",
+   "identity": {
+    "providerID": "antigravity"
+   }
+  },
+  "rateWindowLabels": {
+   "primary": "Gemini Models",
+   "secondary": "Claude and GPT"
+  }
+ }
+]
