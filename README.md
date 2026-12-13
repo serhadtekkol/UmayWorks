@@ -122,11 +122,12 @@ open build/UmayWorks.app
 
 ## Kullanım
 
-1. **Proje aç:** Sağ paneldeki bir projenin üzerine gel ve terminal, Claude ya da Antigravity düğmesine bas.
-2. **Oturumu sürdür:** Claude/Antigravity menüsünden *Kaldığı yerden devam et*'i seç. Daha önce oturum yoksa bu seçenek pasif görünür.
-3. **Sabitle:** Sık kullandığın projeye sağ tıkla ve **Sabitle**'yi seç. Proje en üste çıkar.
-4. **Kotanı izle:** Üstteki göstergeler kalan kotayı gösterir. Ayrıntı için göstergenin üzerine gel.
-5. **Görünümü değiştir:** ⚙︎ düğmesinden tema, açık/koyu mod, yazı tipi ve boyutu seç.
+1. **Proje oluştur:** "Projeler" başlığının yanındaki klasör+ düğmesine bas, bir klasör seç ya da "Yeni Klasör" ile oluştur. Klasör listeye sabitlenir ve orada bir terminal sekmesi açılır. `~/Projeler` dışındaki klasörler de listede kalır.
+2. **Proje aç:** Sağ paneldeki bir projenin üzerine gel ve terminal, Claude ya da Antigravity düğmesine bas.
+3. **Oturumu sürdür:** Claude/Antigravity menüsünden *Kaldığı yerden devam et*'i seç. Daha önce oturum yoksa bu seçenek pasif görünür.
+4. **Sabitle:** Sık kullandığın projeye sağ tıkla ve **Sabitle**'yi seç. Proje en üste çıkar.
+5. **Kotanı izle:** Üstteki göstergeler kalan kotayı gösterir. Ayrıntı için göstergenin üzerine gel.
+6. **Görünümü değiştir:** ⚙︎ düğmesinden tema, açık/koyu mod, yazı tipi ve boyutu seç.
 
 ## Klavye kısayolları
 

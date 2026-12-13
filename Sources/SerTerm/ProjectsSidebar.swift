@@ -45,6 +45,8 @@ final class ProjectsViewModel: ObservableObject {
     @Published var selectedRowID: String?
     @Published var isLoading: Bool = false
     @Published var pinnedPaths: [String]
+    /// Pinned folders the scanner does not list (outside ~/Projeler, or still empty).
+    @Published var unscannedPinned: [String: Project] = [:]
     @Published var collapsedGroupOverrides: [String: Bool]
     @Published var sidebarWidth: Double {
         didSet {
@@ -118,7 +120,7 @@ final class ProjectsViewModel: ObservableObject {
     }
 
     var pinnedProjects: [Project] {
-        let lookup = allProjectsByPath
+        let lookup = allProjectsByPath.merging(unscannedPinned) { scanned, _ in scanned }
         let query = searchQuery
         return pinnedPaths.compactMap { path in
             guard let project = lookup[path] else { return nil }
@@ -200,6 +202,15 @@ final class ProjectsViewModel: ObservableObject {
         defaults.set(pinnedPaths, forKey: PersistenceKeys.pinnedPaths)
     }
 
+    /// Adds a folder as a pinned project so it stays in the list; returns it for opening.
+    func addProject(at url: URL) -> Project? {
+        guard let project = ProjectScanner.project(at: url) else { return nil }
+        let path = Self.normalizePath(project.path)
+        if !isPinned(path: path) { togglePin(path: path) }
+        if allProjectsByPath[path] == nil { unscannedPinned[path] = project }
+        return project
+    }
+
     func resetSidebarWidth() {
         sidebarWidth = SidebarLayoutConfig.defaultWidth
     }
@@ -265,12 +276,20 @@ final class ProjectsViewModel: ObservableObject {
         }
         isLoading = true
         let targetRoot = rootURL
+        let pins = pinnedPaths
         Task.detached(priority: .userInitiated) {
             let scanned = ProjectScanner.scan(root: targetRoot)
+            let scannedPaths = Set(scanned.flatMap { $0.projects.map { Self.normalizePath($0.path) } })
+            var extras: [String: Project] = [:]
+            for path in pins where !scannedPaths.contains(path) {
+                extras[path] = ProjectScanner.project(at: URL(fileURLWithPath: path, isDirectory: true))
+            }
+            let unscanned = extras
             let vsCode = Launcher.resolveVSCode()
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.groups = scanned
+                self.unscannedPinned = unscanned
                 self.vsCodeBinaryPath = vsCode.binaryPath
                 self.vsCodeAppURL = vsCode.appURL
                 self.isVSCodeAvailable = (vsCode.binaryPath != nil || vsCode.appURL != nil)
@@ -363,7 +382,7 @@ final class ProjectsViewModel: ObservableObject {
         defaults.set(collapsedGroupOverrides, forKey: PersistenceKeys.collapsedGroups)
     }
 
-    private static func normalizePath(_ path: String) -> String {
+    nonisolated private static func normalizePath(_ path: String) -> String {
         var normalized = URL(fileURLWithPath: path).standardizedFileURL.path
         while normalized.count > 1 && normalized.hasSuffix("/") {
             normalized.removeLast()
@@ -448,6 +467,19 @@ struct ProjectsSidebar: View {
             Spacer()
 
             Button {
+                chooseProjectFolder()
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SubtleIconButtonStyle())
+            .help("Proje oluştur veya klasör aç")
+            .accessibilityLabel("Proje oluştur")
+
+            Button {
                 viewModel.refresh(invalidatePathCache: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
@@ -460,6 +492,23 @@ struct ProjectsSidebar: View {
             .help("Projeleri yenile")
             .accessibilityLabel("Projeleri yenile")
         }
+    }
+
+    private func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = viewModel.rootURL
+        panel.message = "Proje klasörünü seçin ya da \"Yeni Klasör\" ile oluşturun"
+        panel.prompt = "Projeyi Aç"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let project = viewModel.addProject(at: url) else {
+            viewModel.showInlineNotice("Klasör açılamadı: \(url.path)")
+            return
+        }
+        onLaunchTerminal(project)
     }
 
     private func inlineNoticeBanner(_ message: String) -> some View {

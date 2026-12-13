@@ -363,6 +363,18 @@ enum ProjectScanner {
         return entries.contains { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
     }
 
+    /// Builds a project for any folder, also outside the scan root (user-added projects).
+    static func project(at url: URL) -> Project? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return makeProject(
+            url: url,
+            parentName: url.deletingLastPathComponent().lastPathComponent,
+            existingClaudeSessions: Launcher.existingClaudeSessionDirectoryNames(claudeProjectsDir: nil),
+            using: .default
+        )
+    }
+
     private static func makeProject(
         url: URL,
         parentName: String,

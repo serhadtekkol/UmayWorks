@@ -2012,6 +2012,17 @@ enum SelfTest {
                 let vm3 = ProjectsViewModel(rootURL: tempRoot, defaults: testDefaults, autoRefresh: false)
                 expect(vm3.pinnedPaths == [pathB] && !vm3.isPinned(path: pathA),
                        "Unpinned path must stay removed after reload")
+
+                // "Proje oluştur": an empty folder outside the scan root is pinned and listed.
+                let outside = fm.temporaryDirectory.appendingPathComponent("umay-new-\(UUID().uuidString)", isDirectory: true)
+                try? fm.createDirectory(at: outside, withIntermediateDirectories: true)
+                defer { try? fm.removeItem(at: outside) }
+                let added = vm3.addProject(at: outside)
+                expect(added != nil, "addProject must accept an existing empty folder")
+                expect(vm3.pinnedProjects.contains { $0.path == added?.path },
+                       "Added folder must appear in the pinned list, got \(vm3.pinnedProjects.map(\.path))")
+                expect(vm3.addProject(at: outside.appendingPathComponent("missing")) == nil,
+                       "addProject must reject a missing folder")
             }
         }
     }
