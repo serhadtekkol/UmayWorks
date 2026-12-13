@@ -81,27 +81,41 @@
 | Gerekli | Neden |
 | --- | --- |
 | macOS 14 Sonoma veya üstü | SwiftUI ve SVG destekli `NSImage` |
-| Xcode Command Line Tools | Derleme için (`xcode-select --install`). Tam Xcode gerekmez |
+
+Hazır sürüm universal'dır (Apple Silicon ve Intel). Kurmak için derleme ya da imzalama gerekmez.
 
 | İsteğe bağlı | Ne kazandırır |
 | --- | --- |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`) | Claude ile aç / devam et |
 | Antigravity CLI (`agy`) | Antigravity ile aç / devam et, yerel kota bilgisi |
-| [CodexBar](https://github.com/steipete/CodexBar) | Claude, Codex ve Antigravity için gerçek kota yüzdeleri ve araç logoları |
+| Codex CLI (`codex`) | Codex kota yüzdeleri |
+| [CodexBar](https://github.com/steipete/CodexBar) | Gemini kotası ve araç logoları |
 
 ## Kurulum
+
+### Tek satır (önerilen)
+
+Terminal'e yapıştırın:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/serhadtekkol/UmayWorks/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) son sürümün hazır paketini [Releases](https://github.com/serhadtekkol/UmayWorks/releases/latest) sayfasından indirir, `/Applications/UmayWorks.app` olarak kurar ve açar. Aynı komut güncelleme için de kullanılır. Bu yolla indirilen uygulama macOS'un "doğrulanmamış geliştirici" uyarısına takılmaz.
+
+### DMG
+
+[Releases](https://github.com/serhadtekkol/UmayWorks/releases/latest) sayfasından `UmayWorks.dmg`'yi indirin ve UmayWorks'ü Applications klasörüne sürükleyin. Uygulama Apple tarafından notarize edilmediği için ilk açılışta macOS engeller. **Sistem Ayarları › Gizlilik ve Güvenlik** bölümünde **Yine de Aç**'a basın. Bu yalnızca bir kez gerekir.
+
+### Kaynaktan derleme
+
+Universal derleme için Xcode gerekir.
 
 ```bash
 git clone https://github.com/serhadtekkol/UmayWorks.git
 cd UmayWorks
 ./make-app.sh
 open build/UmayWorks.app
-```
-
-`make-app.sh` release derlemesini yapar ve `build/UmayWorks.app` paketini oluşturur. Uygulamayı kalıcı olarak kurmak için:
-
-```bash
-cp -R build/UmayWorks.app /Applications/
 ```
 
 > İlk derleme SwiftTerm'i indirir ve birkaç dakika sürebilir.
@@ -134,15 +148,20 @@ cp -R build/UmayWorks.app /Applications/
 
 ## Kullanım verisi nereden geliyor?
 
-UmayWorks hiçbir servise kendisi bağlanmaz ve hiçbir giriş bilgisini okumaz. Veriyi şu sırayla arar:
+Veri şu sırayla aranır:
 
-1. **CodexBar** kuruluysa: `CodexBarCLI usage --provider <ad> --json` dört sağlayıcı için paralel çalıştırılır. Bu yol gerçek kota yüzdelerini verir. Bir sağlayıcı takılırsa diğerleri etkilenmez.
-2. CodexBar yoksa ya da bir sağlayıcı için veri dönmezse yerel kaynaklara düşer:
+1. **Doğrudan kaynaklar** (CodexBar'ın kullandığı yöntemlerin aynısı, CodexBar gerekmez):
+   - **Claude:** Claude Code'un Anahtar Zinciri'ne kaydettiği oturum anahtarı (`Claude Code-credentials`, yoksa `~/.claude/.credentials.json`) ile `api.anthropic.com/api/oauth/usage` sorgulanır. 5 saatlik ve haftalık kota yüzdesi gelir.
+   - **Codex:** `codex app-server` başlatılır ve `account/rateLimits/read` sorulur.
+2. **CodexBar** kuruluysa, yalnızca doğrudan kaynağın veri vermediği sağlayıcılar için (ör. Gemini) `CodexBarCLI usage --provider <ad> --json` paralel çalıştırılır.
+3. Hâlâ veri yoksa yerel kaynaklar:
    - **Antigravity:** `agy usage`
    - **Claude:** `~/.claude/projects` altındaki oturum kayıtlarından son 5 saatin ve 7 günün token toplamı (yüzde değil, token sayısı)
    - **Codex:** `~/.codex/sessions` altındaki son `token_count` kaydı
 
-Veri 5 dakikada bir (CodexBar yoksa 60 saniyede bir) ve paneldeki ↻ düğmesiyle yenilenir.
+Veri 3 dakikada bir ve paneldeki ↻ düğmesiyle yenilenir. `SerTerm --usage-probe` doğrudan kaynakların sonucunu terminale yazar.
+
+> Claude'un kullanım servisi Anthropic tarafından resmî olarak belgelenmemiştir ve haber verilmeden değişebilir. Oturum anahtarının süresi dolmuşsa yenilenmez; Claude Code bir kez kullanıldığında tazelenir.
 
 ## Proje algılama kuralları
 
@@ -153,7 +172,8 @@ Veri 5 dakikada bir (CodexBar yoksa 60 saniyede bir) ve paneldeki ↻ düğmesiy
 
 ## Gizlilik
 
-- Ağ isteği yok, telemetri yok.
+- Telemetri yok. Tek ağ isteği Claude kotası içindir ve yalnızca `api.anthropic.com`'a gider.
+- Claude oturum anahtarı yalnızca bu istekte kullanılır. Hiçbir yere kaydedilmez, gösterilmez ya da log'a yazılmaz. macOS ilk seferde Anahtar Zinciri erişimi için izin isteyebilir.
 - CodexBar çıktısından yalnızca sağlayıcı adı, yüzdeler, pencere süreleri ve sıfırlanma zamanları okunur. Hesap e-postası ve kimlik bilgileri hiçbir zaman çözümlenmez, gösterilmez ve saklanmaz.
 - Araç logoları dağıtılmaz. CodexBar kuruluysa onun paketinden çalışma anında okunur, değilse SF Symbols kullanılır. Logolar sahiplerinin ticari markalarıdır.
 
@@ -167,13 +187,16 @@ Sources/SerTerm/
 ├── ProjectsSidebar.swift   Projeler paneli: satırlar, gruplar, sabitleme, menüler
 ├── ProjectScanner.swift    ~/Projeler taraması, proje türü ve git dalı
 ├── Launcher.swift          Claude/Antigravity komutlarını güvenli şekilde başlatır
+├── DirectUsage.swift       Claude ve Codex kotalarını doğrudan okur
 ├── UsageTracker.swift      CodexBar ve yerel kullanım kaynakları
 ├── UsagePanel.swift        Halka göstergeler
 └── Themes.swift            Temalar ve ayar deposu
 Scripts/
 ├── make-icon.swift         Uygulama simgesini çizer
-└── make-banner.swift       README banner'ını çizer
-make-app.sh                 Release derlemesi ve .app paketi
+├── make-banner.swift       README banner'ını çizer
+└── release.sh              dist/UmayWorks.zip ve .dmg üretir
+make-app.sh                 Universal release derlemesi ve .app paketi
+install.sh                  Tek satırlık kurulum betiği
 ```
 
 ## Geliştirme
@@ -181,10 +204,12 @@ make-app.sh                 Release derlemesi ve .app paketi
 ```bash
 swift build -c release                 # derle
 .build/release/SerTerm --self-test     # self-test'leri çalıştır
-./make-app.sh                          # build/UmayWorks.app oluştur
+./make-app.sh                          # build/UmayWorks.app oluştur (universal)
+Scripts/release.sh                     # dist/ altında zip ve dmg
+gh release create vX.Y.Z dist/UmayWorks.zip dist/UmayWorks.dmg
 ```
 
-Self-test, XCTest gerektirmeyen ve `assert` tabanlı kontrollerden oluşur. Kapsadığı konular: Claude oturum yolu kodlaması, shell'e güvenli tırnaklama, proje taraması ve türü, `.git/HEAD` okuma, CodexBar/`agy usage`/Codex çıktılarının ayrıştırılması, temalar ve yazı boyutu sınırları.
+Self-test, XCTest gerektirmeyen ve `assert` tabanlı kontrollerden oluşur. Kapsadığı konular: Claude oturum yolu kodlaması, shell'e güvenli tırnaklama, proje taraması ve türü, `.git/HEAD` okuma, Claude/Codex kota yanıtlarının, CodexBar/`agy usage`/Codex çıktılarının ayrıştırılması, temalar ve yazı boyutu sınırları.
 
 Simgeyi yeniden üretmek için:
 

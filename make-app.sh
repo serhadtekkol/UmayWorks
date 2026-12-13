@@ -4,10 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-echo "Building UmayWorks (release)..."
-swift build -c release
+# Universal (Apple Silicon + Intel) so a downloaded build runs on any Mac without recompiling.
+ARCH_FLAGS=(--arch arm64 --arch x86_64)
 
-BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "Building UmayWorks (release, universal)..."
+swift build -c release "${ARCH_FLAGS[@]}"
+
+BIN_DIR="$(swift build -c release "${ARCH_FLAGS[@]}" --show-bin-path)"
 BIN_PATH="$BIN_DIR/SerTerm"
 
 if [[ ! -x "$BIN_PATH" ]]; then
