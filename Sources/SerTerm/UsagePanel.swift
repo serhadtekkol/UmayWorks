@@ -5,6 +5,9 @@ struct UsagePanelView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var isExpanded: Bool = true
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
+
+    private func on(_ tool: CLITool) -> Bool { AIToolSettings.isEnabled(tool, disabled: disabledTools) }
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -19,10 +22,10 @@ struct UsagePanelView: View {
 
             if isExpanded {
                 VStack(spacing: 1) {
-                    claudeRow
-                    codexRow
-                    antigravityRow
-                    geminiRow
+                    if on(.claude) { claudeRow }
+                    if on(.codex) { codexRow }
+                    if on(.antigravity) { antigravityRow }
+                    if on(.gemini) { geminiRow }
                 }
                 .padding(.horizontal, 6)
                 .padding(.bottom, 4)

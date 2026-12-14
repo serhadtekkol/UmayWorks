@@ -10,6 +10,39 @@ enum SerTermEntry {
     static func main() {
         if CommandLine.arguments.contains("--self-test") {
             SelfTest.runAllAndExit()
+        } else if let i = CommandLine.arguments.firstIndex(of: "--render-dashboard"), i + 1 < CommandLine.arguments.count {
+            // Draws the dashboard with real projects into a PNG (UI check without screen access).
+            MainActor.assumeIsolated {
+                let vm = ProjectsViewModel(autoRefresh: false)
+                vm.groups = ProjectScanner.scan(root: vm.rootURL)
+                let paths = vm.groups.flatMap(\.projects).map(\.path)
+                var git: [String: GitInfo] = [:]
+                for p in paths { git[p] = GitStatusReader.read(path: p) }
+                let dark = CommandLine.arguments.contains("--dark")
+                let settingsShot = CommandLine.arguments.contains("--settings")
+                let view = Group {
+                    if settingsShot {
+                        SettingsView(settings: SettingsStore())
+                    } else {
+                        DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git)
+                    }
+                }
+                    .frame(width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
+                    .background(dark ? Color(white: 0.11) : Color.white)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                _ = NSApplication.shared
+                let host = NSHostingView(rootView: view)
+                host.frame = NSRect(x: 0, y: 0, width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
+                let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(settingsShot ? 3 : 0.5))
+                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+                }
+            }
+            exit(0)
         } else if CommandLine.arguments.contains("--usage-probe") {
             // Prints quota windows from the direct sources (no CodexBar); never prints tokens.
             for (provider, entry) in DirectUsageService.fetchAll().sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
@@ -66,7 +99,7 @@ struct SerTermApp: App {
                 .keyboardShortcut("t", modifiers: .command)
 
                 Button("Sekmeyi Kapat") {
-                    tabStore.closeSelectedTab()
+                    tabStore.requestCloseSelectedTab()
                 }
                 .keyboardShortcut("w", modifiers: .command)
             }
@@ -168,8 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                    window.sheets.isEmpty,
                    window.styleMask.contains(.fullSizeContentView) {
                     MainActor.assumeIsolated {
-                        if let store = AppDelegate.sharedTabStore, store.tabs.count > 1 {
-                            store.closeSelectedTab()
+                        if let store = AppDelegate.sharedTabStore, !store.tabs.isEmpty {
+                            store.requestCloseSelectedTab()
                         } else {
                             window.performClose(nil)
                         }
@@ -208,7 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        // While updating, windows are hidden on purpose; quitting then would kill the download.
+        !Updater.isUpdating
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -271,22 +305,8 @@ struct ContentView: View {
                         isSearchFocused: $isSearchFocused,
                         openTabDirectories: tabStore.openTabDirectories,
                         accentColor: currentVariant.accentColor,
-                        onLaunchTerminal: { project in
-                            isSearchFocused = false
-                            tabStore.openNewTerminalTab(
-                                directory: project.path,
-                                projectName: project.name
-                            )
-                        },
-                        onLaunchTool: { project, kind, binaryPath, mode in
-                            isSearchFocused = false
-                            tabStore.openToolTab(
-                                project: project,
-                                kind: kind,
-                                binaryPath: binaryPath,
-                                mode: mode
-                            )
-                        },
+                        onLaunchTerminal: openTerminal,
+                        onLaunchTool: openTool,
                         onReturnFocusToTerminal: {
                             isSearchFocused = false
                             tabStore.selectedTab?.focus()
@@ -328,6 +348,18 @@ struct ContentView: View {
         }
     }
 
+    private func openTerminal(_ project: Project) {
+        isSearchFocused = false
+        projectsViewModel.markOpened(project)
+        tabStore.openNewTerminalTab(directory: project.path, projectName: project.name)
+    }
+
+    private func openTool(_ project: Project, _ kind: SessionKind, _ binaryPath: String, _ mode: LaunchMode) {
+        isSearchFocused = false
+        projectsViewModel.markOpened(project)
+        tabStore.openToolTab(project: project, kind: kind, binaryPath: binaryPath, mode: mode)
+    }
+
     private var tabBar: some View {
         HStack(spacing: 8) {
             if !isFullScreen {
@@ -335,21 +367,39 @@ struct ContentView: View {
                     .frame(width: 72, height: 1)
             }
 
+            Button {
+                isSearchFocused = false
+                tabStore.showDashboard = true
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(tabStore.showDashboard ? Color.primary : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(tabStore.showDashboard ? Color.primary.opacity(isDark ? 0.11 : 0.08) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SubtleIconButtonStyle())
+            .help("Dashboard")
+            .accessibilityLabel("Dashboard")
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(tabStore.tabs.enumerated()), id: \.element.id) { index, tab in
                         TabPillView(
                             tab: tab,
                             index: index,
-                            isSelected: tabStore.selectedTab?.id == tab.id,
-                            canClose: tabStore.tabs.count > 1,
+                            isSelected: !tabStore.showDashboard && tabStore.selectedTab?.id == tab.id,
+                            canClose: true,
                             isDark: isDark,
                             onSelect: {
                                 isSearchFocused = false
                                 tabStore.selectTab(id: tab.id)
                             },
                             onClose: {
-                                tabStore.closeTab(id: tab.id)
+                                tabStore.requestCloseTab(id: tab.id)
                             }
                         )
                     }
@@ -419,7 +469,15 @@ struct ContentView: View {
 
     @ViewBuilder
     private var terminalPane: some View {
-        if let activeTab = tabStore.selectedTab {
+        if tabStore.showDashboard || tabStore.tabs.isEmpty {
+            DashboardView(
+                projects: projectsViewModel,
+                onOpenTerminal: openTerminal,
+                onOpenTool: { project, kind, mode in
+                    projectsViewModel.launchToolDirectly(project: project, kind: kind, mode: mode, onLaunchTool: openTool)
+                }
+            )
+        } else if let activeTab = tabStore.selectedTab {
             ZStack(alignment: .bottom) {
                 ActiveTerminalView(
                     tab: activeTab,
@@ -667,6 +725,8 @@ struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var fontFamilies: [String] = TerminalFontConfig.installedMonospacedFamilies()
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
+    @ViewState private var installedTools: [CLITool: Bool] = [:]
 
     private var isDark: Bool {
         settings.appearance.resolvedIsDark(systemColorScheme: colorScheme)
@@ -683,6 +743,17 @@ struct SettingsView: View {
         return [settings.fontFamily] + fontFamilies
     }
 
+    nonisolated private static func binaryName(_ tool: CLITool) -> String {
+        tool == .antigravity ? "agy" : tool.rawValue
+    }
+
+    private func toolNote(_ tool: CLITool) -> String {
+        var parts: [String] = []
+        if let installed = installedTools[tool] { parts.append(installed ? "kurulu" : "bulunamadı") }
+        if tool == .codex || tool == .gemini { parts.append("yalnızca kullanım") }
+        return parts.joined(separator: " · ")
+    }
+
     private let themeColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10)
@@ -690,6 +761,45 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            // Yapay zeka araçları
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Yapay zeka araçları")
+                    .font(.system(size: 12.5, weight: .semibold))
+                ForEach(AIToolSettings.all, id: \.self) { tool in
+                    Toggle(isOn: Binding(
+                        get: { AIToolSettings.isEnabled(tool, disabled: disabledTools) },
+                        set: { disabledTools = AIToolSettings.setting(tool, enabled: $0, in: disabledTools) }
+                    )) {
+                        HStack(spacing: 8) {
+                            ToolLogoView(tool: tool, size: 14)
+                                .frame(width: 18)
+                            Text(tool.displayName)
+                            Text(toolNote(tool))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                Text("Kapalı araçlar kullanım panelinde, proje düğmelerinde ve menülerde gösterilmez.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .task {
+                let found = await Task.detached {
+                    Dictionary(uniqueKeysWithValues: AIToolSettings.all.map { tool in
+                        (tool, Launcher.resolveBinary(Self.binaryName(tool)) != nil)
+                    })
+                }.value
+                installedTools = found
+            }
+
+            Divider()
+                .opacity(isDark ? 0.35 : 0.6)
+
             // Görünüm
             settingsRow(title: "Görünüm") {
                 Picker("Görünüm", selection: $settings.appearance) {
@@ -961,6 +1071,9 @@ enum SelfTest {
         testCodexBarUsageParsing()
         testDirectUsageParsing()
         testUpdaterVersionCompare()
+        testAIToolSettings()
+        testGitStatusReader()
+        testAntigravityHistoryDetection()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -973,6 +1086,60 @@ enum SelfTest {
             fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testAntigravityHistoryDetection() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("agy-last-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? Data(#"{"/Users/example/Projeler/app": "5d2f082d"}"#.utf8).write(to: file)
+        expect(Launcher.hasPriorAntigravitySession(for: "/Users/example/Projeler/app/", cacheFile: file),
+               "agy history must match the folder (trailing slash ignored)")
+        expect(!Launcher.hasPriorAntigravitySession(for: "/Users/example/Projeler/other", cacheFile: file),
+               "Folder without agy history must start a new session")
+        expect(!Launcher.hasPriorAntigravitySession(for: "/x", cacheFile: file.appendingPathExtension("missing")),
+               "Missing agy cache means no history")
+    }
+
+    private static func testGitStatusReader() {
+        let fm = FileManager.default
+        let repo = fm.temporaryDirectory.appendingPathComponent("umay-git-\(UUID().uuidString)")
+        let remote = fm.temporaryDirectory.appendingPathComponent("umay-remote-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: repo); try? fm.removeItem(at: remote) }
+        try? fm.createDirectory(at: repo, withIntermediateDirectories: true)
+        func git(_ args: String...) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = ["-C", repo.path, "-c", "user.name=t", "-c", "user.email=t@example.com"] + args
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try? p.run(); p.waitUntilExit()
+        }
+        expect(GitStatusReader.read(path: repo.path) == nil, "Folder without .git is not a repo")
+        git("init", "-q")
+        expect(GitStatusReader.read(path: repo.path)?.state == .noCommits, "Fresh repo has no commits")
+        try? Data("a".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        git("add", "."); git("commit", "-qm", "a")
+        expect(GitStatusReader.read(path: repo.path)?.state == .noRemote, "Committed repo without remote")
+        git("init", "-q", "--bare", remote.path)
+        git("remote", "add", "origin", remote.path)
+        expect(GitStatusReader.read(path: repo.path)?.unpushed == 1, "One commit not on any remote")
+        git("push", "-q", "origin", "HEAD:refs/heads/main")
+        expect(GitStatusReader.read(path: repo.path)?.state == .clean, "Pushed repo is clean")
+        try? Data("b".utf8).write(to: repo.appendingPathComponent("b.txt"))
+        let dirty = GitStatusReader.read(path: repo.path)
+        expect(dirty?.state == .dirty && dirty?.changes == 1, "Untracked file counts as a change")
+    }
+
+    private static func testAIToolSettings() {
+        var raw = ""
+        expect(AIToolSettings.all.allSatisfy { AIToolSettings.isEnabled($0, disabled: raw) }, "All tools on by default")
+        raw = AIToolSettings.setting(.claude, enabled: false, in: raw)
+        expect(!AIToolSettings.isEnabled(.claude, disabled: raw) && AIToolSettings.isEnabled(.codex, disabled: raw),
+               "Disabling Claude only affects Claude")
+        expect(AIToolSettings.preferredLaunchKind(disabled: raw) == .antigravity, "Claude off: double-click uses Antigravity")
+        raw = AIToolSettings.setting(.antigravity, enabled: false, in: raw)
+        expect(AIToolSettings.preferredLaunchKind(disabled: raw) == nil, "Both off: double-click opens a terminal")
+        raw = AIToolSettings.setting(.claude, enabled: true, in: raw)
+        expect(raw == "antigravity", "Re-enabling removes the entry, got \(raw)")
     }
 
     private static func testUpdaterVersionCompare() {

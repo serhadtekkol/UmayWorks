@@ -38,6 +38,8 @@ final class ProjectsViewModel: ObservableObject {
         static let collapsedGroups = "serterm.collapsedGroups"
         static let sidebarWidth = "serterm.sidebarWidth"
         static let pinnedSectionKey = "__serterm_pinned__"
+        static let lastOpened = "serterm.lastOpened"
+        static let projectColors = "serterm.projectColors"
     }
 
     @Published var groups: [ProjectGroup] = []
@@ -45,6 +47,10 @@ final class ProjectsViewModel: ObservableObject {
     @Published var selectedRowID: String?
     @Published var isLoading: Bool = false
     @Published var pinnedPaths: [String]
+    /// When each project was last opened in UmayWorks (shown on the dashboard).
+    @Published private(set) var lastOpened: [String: Date] = [:]
+    /// User-chosen card color per project (`ProjectColor` raw value).
+    @Published private(set) var projectColors: [String: String] = [:]
     /// Pinned folders the scanner does not list (outside ~/Projeler, or still empty).
     @Published var unscannedPinned: [String: Project] = [:]
     @Published var collapsedGroupOverrides: [String: Bool]
@@ -85,6 +91,9 @@ final class ProjectsViewModel: ObservableObject {
             }
         }
         self.pinnedPaths = uniquePins
+        let storedOpened = defaults.dictionary(forKey: PersistenceKeys.lastOpened) as? [String: Double] ?? [:]
+        self.lastOpened = storedOpened.mapValues { Date(timeIntervalSince1970: $0) }
+        self.projectColors = defaults.dictionary(forKey: PersistenceKeys.projectColors) as? [String: String] ?? [:]
 
         if let storedCollapsed = defaults.dictionary(forKey: PersistenceKeys.collapsedGroups) as? [String: Bool] {
             self.collapsedGroupOverrides = storedCollapsed
@@ -200,6 +209,20 @@ final class ProjectsViewModel: ObservableObject {
             pinnedPaths.append(normalized)
         }
         defaults.set(pinnedPaths, forKey: PersistenceKeys.pinnedPaths)
+    }
+
+    func color(for project: Project) -> ProjectColor? {
+        projectColors[Self.normalizePath(project.path)].flatMap(ProjectColor.init(rawValue:))
+    }
+
+    func setColor(_ color: ProjectColor?, for project: Project) {
+        projectColors[Self.normalizePath(project.path)] = color?.rawValue
+        defaults.set(projectColors, forKey: PersistenceKeys.projectColors)
+    }
+
+    func markOpened(_ project: Project) {
+        lastOpened[Self.normalizePath(project.path)] = Date()
+        defaults.set(lastOpened.mapValues(\.timeIntervalSince1970), forKey: PersistenceKeys.lastOpened)
     }
 
     /// Adds a folder as a pinned project so it stays in the list; returns it for opening.
@@ -508,7 +531,43 @@ struct ProjectsSidebar: View {
             viewModel.showInlineNotice("Klasör açılamadı: \(url.path)")
             return
         }
-        onLaunchTerminal(project)
+        askToolAndLaunch(project)
+    }
+
+    /// New project: ask Claude or Antigravity, then continue the folder's last conversation if it has one.
+    private func askToolAndLaunch(_ project: Project) {
+        let disabled = UserDefaults.standard.string(forKey: AIToolSettings.key) ?? ""
+        let kinds: [SessionKind] = [.claude, .antigravity].filter {
+            AIToolSettings.isEnabled($0 == .claude ? .claude : .antigravity, disabled: disabled)
+        }
+        guard !kinds.isEmpty else {
+            onLaunchTerminal(project)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "'\(project.name)' nasıl açılsın?"
+        alert.informativeText = "Klasörde önceki bir konuşma varsa kaldığı yerden devam edilir, yoksa yeni oturum başlar."
+        kinds.forEach { alert.addButton(withTitle: $0.displayName) }
+        alert.addButton(withTitle: "İptal")
+        let launch: (NSApplication.ModalResponse) -> Void = { response in
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard index >= 0, index < kinds.count else { return }
+            let kind = kinds[index]
+            let hasHistory = kind == .claude
+                ? Launcher.hasPriorClaudeSession(for: project.path)
+                : Launcher.hasPriorAntigravitySession(for: project.path)
+            viewModel.launchToolDirectly(
+                project: project,
+                kind: kind,
+                mode: hasHistory ? .continueSession : .newSession,
+                onLaunchTool: onLaunchTool
+            )
+        }
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            alert.beginSheetModal(for: window, completionHandler: launch)
+        } else {
+            launch(alert.runModal())
+        }
     }
 
     private func inlineNoticeBanner(_ message: String) -> some View {
@@ -908,6 +967,9 @@ private struct ProjectRowView: View {
     let onLaunchTerminal: () -> Void
     let onLaunchTool: (SessionKind, String, LaunchMode) -> Void
     let onLaunchToolDirect: (SessionKind, LaunchMode) -> Void
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
+    private var claudeOn: Bool { AIToolSettings.isEnabled(.claude, disabled: disabledTools) }
+    private var agyOn: Bool { AIToolSettings.isEnabled(.antigravity, disabled: disabledTools) }
     let onTogglePin: () -> Void
     let onRevealInFinder: () -> Void
     let onOpenInVSCode: () -> Void
@@ -974,7 +1036,13 @@ private struct ProjectRowView: View {
             }
         }
         .onTapGesture(count: 2) {
-            onLaunchTerminal()
+            // Double-click: Claude (or Antigravity if Claude is off), continuing the last conversation.
+            switch AIToolSettings.preferredLaunchKind(disabled: disabledTools) {
+            case .claude?: onLaunchToolDirect(.claude, project.hasClaudeSession ? .continueSession : .newSession)
+            case .antigravity?:
+                onLaunchToolDirect(.antigravity, Launcher.hasPriorAntigravitySession(for: project.path) ? .continueSession : .newSession)
+            default: onLaunchTerminal()
+            }
         }
         .onTapGesture(count: 1) {
             onSelect()
@@ -986,31 +1054,35 @@ private struct ProjectRowView: View {
                 Label("Terminalde aç", systemImage: "terminal")
             }
 
-            Divider()
+            if claudeOn || agyOn { Divider() }
 
-            Button {
-                onLaunchToolDirect(.claude, .continueSession)
-            } label: {
-                Label("Claude ile devam et", systemImage: "arrow.clockwise.circle")
-            }
-            .disabled(!project.hasClaudeSession)
+            if claudeOn {
+                Button {
+                    onLaunchToolDirect(.claude, .continueSession)
+                } label: {
+                    Label("Claude ile devam et", systemImage: "arrow.clockwise.circle")
+                }
+                .disabled(!project.hasClaudeSession)
 
-            Button {
-                onLaunchToolDirect(.claude, .newSession)
-            } label: {
-                Label("Claude ile yeni oturum", systemImage: "plus.circle")
-            }
-
-            Button {
-                onLaunchToolDirect(.antigravity, .continueSession)
-            } label: {
-                Label("Antigravity ile devam et", systemImage: "arrow.clockwise.circle")
+                Button {
+                    onLaunchToolDirect(.claude, .newSession)
+                } label: {
+                    Label("Claude ile yeni oturum", systemImage: "plus.circle")
+                }
             }
 
-            Button {
-                onLaunchToolDirect(.antigravity, .newSession)
-            } label: {
-                Label("Antigravity ile yeni oturum", systemImage: "plus.circle")
+            if agyOn {
+                Button {
+                    onLaunchToolDirect(.antigravity, .continueSession)
+                } label: {
+                    Label("Antigravity ile devam et", systemImage: "arrow.clockwise.circle")
+                }
+
+                Button {
+                    onLaunchToolDirect(.antigravity, .newSession)
+                } label: {
+                    Label("Antigravity ile yeni oturum", systemImage: "plus.circle")
+                }
             }
 
             Divider()
@@ -1141,6 +1213,7 @@ private struct ProjectRowView: View {
             .help("Terminalde aç (\(project.name))")
             .accessibilityLabel("Terminalde aç: \(project.name)")
 
+            if claudeOn {
             Button {
                 showClaudePopover = true
             } label: {
@@ -1160,7 +1233,9 @@ private struct ProjectRowView: View {
                     }
                 )
             }
+            }
 
+            if agyOn {
             Button {
                 showAntigravityPopover = true
             } label: {
@@ -1179,6 +1254,7 @@ private struct ProjectRowView: View {
                         onLaunchTool(.antigravity, binaryPath, mode)
                     }
                 )
+            }
             }
         }
     }

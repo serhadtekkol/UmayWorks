@@ -130,6 +130,17 @@ enum Launcher {
         return hasPriorClaudeSession(for: projectPath, existingSessionNames: existing)
     }
 
+    /// `agy --continue` resumes the conversation recorded per folder in this cache file.
+    static func hasPriorAntigravitySession(
+        for projectPath: String,
+        cacheFile: URL = FileManager.userHome.appendingPathComponent(".gemini/antigravity-cli/cache/last_conversations.json")
+    ) -> Bool {
+        guard let data = try? Data(contentsOf: cacheFile),
+              let map = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        let target = URL(fileURLWithPath: projectPath).standardizedFileURL.path
+        return map.keys.contains { URL(fileURLWithPath: $0).standardizedFileURL.path == target }
+    }
+
     static let vsCodeAppURL = URL(fileURLWithPath: "/Applications/Visual Studio Code.app", isDirectory: true)
 
     /// Resolves VS Code via `code` CLI or `/Applications/Visual Studio Code.app`.

@@ -647,3 +647,27 @@ private struct OptionalForegroundStyle: ViewModifier {
         }
     }
 }
+
+/// Which AI tools are shown (usage gauges, launch buttons, menus). Stored as a comma-separated
+/// list of *disabled* `CLITool` raw values so new tools default to on.
+enum AIToolSettings {
+    static let key = "serterm.disabledTools"
+    static let all: [CLITool] = [.claude, .antigravity, .codex, .gemini]
+
+    static func isEnabled(_ tool: CLITool, disabled raw: String) -> Bool {
+        !raw.split(separator: ",").contains(Substring(tool.rawValue))
+    }
+
+    static func setting(_ tool: CLITool, enabled: Bool, in raw: String) -> String {
+        var set = Set(raw.split(separator: ",").map(String.init))
+        if enabled { set.remove(tool.rawValue) } else { set.insert(tool.rawValue) }
+        return set.sorted().joined(separator: ",")
+    }
+
+    /// Double-click / default action: Claude, else Antigravity, else nil (plain terminal).
+    static func preferredLaunchKind(disabled raw: String) -> SessionKind? {
+        if isEnabled(.claude, disabled: raw) { return .claude }
+        if isEnabled(.antigravity, disabled: raw) { return .antigravity }
+        return nil
+    }
+}

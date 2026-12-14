@@ -36,6 +36,13 @@
 
 ## Özellikler
 
+**Dashboard**
+- Uygulama dashboard ile açılır; tüm sekmeler kapanınca da dashboard'a döner. Sekme çubuğundaki ⊞ düğmesi her an geri getirir.
+- Her proje bir kutu: ad, git durumu (**Push edildi**, **N commit push edilmedi**, **N değişiklik commit edilmedi**, **Remote yok**, **Git yok**) ve son açılış ya da son değişiklik zamanı.
+- Üstteki **Tümü / Push bekleyen / Değişiklik var** filtreleri.
+- Sağ tık: Claude / Antigravity / Terminal ile aç, **Sabitle**, **Renk** (kutuya renkli şerit), Finder'da göster. Sabitlenenler en üstte durur.
+- Çift tık Claude'u açar; klasörde önceki konuşma varsa `claude --continue` ile devam eder.
+
 **Terminal**
 - [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) tabanlı tam bir terminal: `xterm-256color`, login shell, sekmeler.
 - Her sekme, içinde çalışan CLI'ı saniyede bir algılar. `claude`, `agy`, `codex` ya da `gemini` çalışıyorsa sekmenin başında aracın logosu ve rengi görünür. Komutu elle yazsan da çalışır.
@@ -53,6 +60,11 @@
   - **Kaldığı yerden devam et:** `claude --continue` / `agy --continue`
   - **Yeni oturum başlat:** `claude` / `agy`
 - Oturum, projenin klasöründe yeni bir sekmede açılır. Ajan kapandığında shell açık kalır.
+- Sekme kapatılırken onay istenir. İçinde Claude, Antigravity, Codex ya da Gemini çalışıyorsa önce `/exit` gönderilir, araç kapanınca sekme kapanır.
+
+**Yapay zeka araçları**
+- Ayarlar'da Claude, Antigravity, Codex ve Gemini tek tek açılıp kapatılabilir; kurulu olup olmadıkları da görünür.
+- Kapalı araçlar kullanım panelinde, proje düğmelerinde, menülerde ve "nasıl açılsın?" sorusunda gösterilmez. Codex ve Gemini şimdilik yalnızca kullanım göstergesi olarak desteklenir.
 
 **Kullanım göstergeleri**
 - Claude, Codex, Antigravity ve Gemini için **5 saatlik** ve **haftalık** pencerede kalan kotayı gösteren halka göstergeler.
@@ -122,7 +134,7 @@ open build/UmayWorks.app
 
 ## Kullanım
 
-1. **Proje oluştur:** "Projeler" başlığının yanındaki klasör+ düğmesine bas, bir klasör seç ya da "Yeni Klasör" ile oluştur. Klasör listeye sabitlenir ve orada bir terminal sekmesi açılır. `~/Projeler` dışındaki klasörler de listede kalır.
+1. **Proje oluştur:** "Projeler" başlığının yanındaki klasör+ düğmesine bas, bir klasör seç ya da "Yeni Klasör" ile oluştur. Klasör listeye sabitlenir ve **Claude mı, Antigravity mi?** diye sorulur. Klasörde önceki konuşma varsa kaldığı yerden devam edilir, yoksa yeni oturum başlar. `~/Projeler` dışındaki klasörler de listede kalır.
 2. **Proje aç:** Sağ paneldeki bir projenin üzerine gel ve terminal, Claude ya da Antigravity düğmesine bas.
 3. **Oturumu sürdür:** Claude/Antigravity menüsünden *Kaldığı yerden devam et*'i seç. Daha önce oturum yoksa bu seçenek pasif görünür.
 4. **Sabitle:** Sık kullandığın projeye sağ tıkla ve **Sabitle**'yi seç. Proje en üste çıkar.
@@ -134,7 +146,7 @@ open build/UmayWorks.app
 | Kısayol | İşlev |
 | --- | --- |
 | `⌘T` | Yeni sekme |
-| `⌘W` | Sekmeyi kapat |
+| `⌘W` | Sekmeyi kapat (onay ister, çalışan ajana `/exit` gönderir) |
 | `⌘1` – `⌘9` | 1–9. sekmeye geç |
 | `⌘⇧[` / `⌘⇧]` | Önceki / sonraki sekme |
 | `⌘B` | Projeler panelini göster/gizle |
@@ -188,6 +200,7 @@ Sources/SerTerm/
 ├── ProjectsSidebar.swift   Projeler paneli: satırlar, gruplar, sabitleme, menüler
 ├── ProjectScanner.swift    ~/Projeler taraması, proje türü ve git dalı
 ├── Launcher.swift          Claude/Antigravity komutlarını güvenli şekilde başlatır
+├── Dashboard.swift         Dashboard: proje kutuları, git durumu, renk ve sabitleme
 ├── DirectUsage.swift       Claude ve Codex kotalarını doğrudan okur
 ├── Updater.swift           Açılışta sürüm kontrolü ve kendini güncelleme
 ├── UsageTracker.swift      CodexBar ve yerel kullanım kaynakları

@@ -265,6 +265,8 @@ struct ActiveTerminalView: NSViewRepresentable {
 final class TabStore: ObservableObject {
     @Published var tabs: [TerminalTab] = []
     @Published var selectedTabID: UUID?
+    /// The dashboard replaces the terminal area at launch and whenever the user goes "home".
+    @Published var showDashboard = true
     @Published private(set) var openTabDirectories: Set<String> = []
 
     private let settings: SettingsStore
@@ -281,7 +283,6 @@ final class TabStore: ObservableObject {
         self.settings = settings
         self.resolvedIsDark = settings.appearance.resolvedIsDarkFromApp()
         observeSettings()
-        openNewTerminalTab()
         startProcessPolling()
     }
 
@@ -394,9 +395,7 @@ final class TabStore: ObservableObject {
         )
         tab.onProcessTerminated = { [weak self] terminatedID in
             guard let self else { return }
-            if self.tabs.count > 1 {
-                self.closeTab(id: terminatedID)
-            }
+            self.closeTab(id: terminatedID)
         }
         tab.onDirectoryChanged = { [weak self] in
             self?.refreshOpenTabDirectories()
@@ -404,6 +403,7 @@ final class TabStore: ObservableObject {
         tabs.append(tab)
         refreshOpenTabDirectories()
         selectedTabID = tab.id
+        showDashboard = false
         tab.focus()
         return tab
     }
@@ -425,6 +425,7 @@ final class TabStore: ObservableObject {
     func selectTab(id: UUID) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         selectedTabID = tab.id
+        showDashboard = false
         tab.focus()
     }
 
@@ -454,7 +455,8 @@ final class TabStore: ObservableObject {
         refreshOpenTabDirectories()
 
         if tabs.isEmpty {
-            NSApp.keyWindow?.performClose(nil)
+            selectedTabID = nil
+            showDashboard = true
             return
         }
 
@@ -468,6 +470,54 @@ final class TabStore: ObservableObject {
     func closeSelectedTab() {
         guard let id = selectedTabID ?? tabs.first?.id else { return }
         closeTab(id: id)
+    }
+
+    private var closingTabIDs = Set<UUID>()
+
+    /// Asks before closing. If Claude/Antigravity/Codex/Gemini runs in the tab, it is sent `/exit`
+    /// first so the CLI saves its session, then the tab closes (after at most 5 s).
+    func requestCloseTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }), !closingTabIDs.contains(id) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Sekmeyi kapatmak istediğinize emin misiniz?"
+        if let tool = tab.activeCLITool {
+            alert.informativeText = "\(tool.shortName) oturumu /exit ile sonlandırılacak."
+        }
+        alert.addButton(withTitle: "Kapat")
+        alert.addButton(withTitle: "Vazgeç")
+        let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.exitAndClose(tab)
+        }
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: handle)
+        } else {
+            handle(alert.runModal())
+        }
+    }
+
+    func requestCloseSelectedTab() {
+        guard let id = selectedTabID ?? tabs.first?.id else { return }
+        requestCloseTab(id: id)
+    }
+
+    private func exitAndClose(_ tab: TerminalTab) {
+        guard tab.isRunning, tab.activeCLITool != nil else {
+            closeTab(id: tab.id)
+            return
+        }
+        closingTabIDs.insert(tab.id)
+        // Ctrl-U clears any half-typed prompt so the CLI receives exactly "/exit".
+        tab.terminalView.send(txt: "\u{15}/exit\r")
+        Task { [weak self, weak tab] in
+            let deadline = Date().addingTimeInterval(5)
+            while let tab, tab.isRunning, tab.activeCLITool != nil, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard let self, let tab else { return }
+            self.closingTabIDs.remove(tab.id)
+            self.closeTab(id: tab.id)
+        }
     }
 
     func terminateAll() {
