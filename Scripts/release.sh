@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the distributable artifacts into dist/: UmayWorks.zip (used by install.sh) and UmayWorks.dmg.
-# Publish with: gh release create vX.Y.Z dist/UmayWorks.zip dist/UmayWorks.dmg
+# Version comes from VERSION. Order matters, because running apps poll VERSION on GitHub:
+#   1. bump VERSION   2. Scripts/release.sh   3. gh release create vX.Y.Z dist/UmayWorks.zip dist/UmayWorks.dmg
+#   4. only then commit + push VERSION
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -155,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         Self.sharedSettings?.applyAppearance()
         NSApp.activate(ignoringOtherApps: true)
+        Updater.checkAtLaunch()
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -959,6 +960,7 @@ enum SelfTest {
         testCodexTokenCountParsing()
         testCodexBarUsageParsing()
         testDirectUsageParsing()
+        testUpdaterVersionCompare()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -971,6 +973,15 @@ enum SelfTest {
             fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testUpdaterVersionCompare() {
+        expect(Updater.isNewer("1.2.0", than: "1.1.0"), "1.2.0 must be newer than 1.1.0")
+        expect(Updater.isNewer("1.10.0", than: "1.9.2"), "Numeric compare: 1.10.0 > 1.9.2")
+        expect(Updater.isNewer("v1.1.1\n", than: "1.1"), "Tolerates v prefix, newline, short local")
+        expect(!Updater.isNewer("1.1.0", than: "1.1.0"), "Same version is not newer")
+        expect(!Updater.isNewer("1.0.9", than: "1.1.0"), "Older remote is not newer")
+        expect(!Updater.isNewer("<html>", than: "1.1.0"), "Garbage remote must not trigger an update")
     }
 
     private static func testDirectUsageParsing() {

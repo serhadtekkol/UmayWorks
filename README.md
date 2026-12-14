@@ -101,7 +101,7 @@ Terminal'e yapıştırın:
 curl -fsSL https://raw.githubusercontent.com/serhadtekkol/UmayWorks/main/install.sh | bash
 ```
 
-[`install.sh`](install.sh) son sürümün hazır paketini [Releases](https://github.com/serhadtekkol/UmayWorks/releases/latest) sayfasından indirir, `/Applications/UmayWorks.app` olarak kurar ve açar. Aynı komut güncelleme için de kullanılır. Bu yolla indirilen uygulama macOS'un "doğrulanmamış geliştirici" uyarısına takılmaz.
+[`install.sh`](install.sh) son sürümün hazır paketini [Releases](https://github.com/serhadtekkol/UmayWorks/releases/latest) sayfasından indirir, `/Applications/UmayWorks.app` olarak kurar ve açar. Aynı komut güncelleme için de kullanılır. 1.2.0'dan itibaren uygulama açılışta GitHub'daki [`VERSION`](VERSION) dosyasına bakar; yeni sürüm varsa sorar ve **Güncelle** denince kendini indirip yeniden başlatır. Bu yolla indirilen uygulama macOS'un "doğrulanmamış geliştirici" uyarısına takılmaz.
 
 ### DMG
 
@@ -173,7 +173,7 @@ Veri 3 dakikada bir ve paneldeki ↻ düğmesiyle yenilenir. `SerTerm --usage-pr
 
 ## Gizlilik
 
-- Telemetri yok. Tek ağ isteği Claude kotası içindir ve yalnızca `api.anthropic.com`'a gider.
+- Telemetri yok. Ağ istekleri: Claude kotası için `api.anthropic.com`, açılışta sürüm kontrolü için `raw.githubusercontent.com` ve güncelleme indirilirken `github.com`.
 - Claude oturum anahtarı yalnızca bu istekte kullanılır. Hiçbir yere kaydedilmez, gösterilmez ya da log'a yazılmaz. macOS ilk seferde Anahtar Zinciri erişimi için izin isteyebilir.
 - CodexBar çıktısından yalnızca sağlayıcı adı, yüzdeler, pencere süreleri ve sıfırlanma zamanları okunur. Hesap e-postası ve kimlik bilgileri hiçbir zaman çözümlenmez, gösterilmez ve saklanmaz.
 - Araç logoları dağıtılmaz. CodexBar kuruluysa onun paketinden çalışma anında okunur, değilse SF Symbols kullanılır. Logolar sahiplerinin ticari markalarıdır.
@@ -189,6 +189,7 @@ Sources/SerTerm/
 ├── ProjectScanner.swift    ~/Projeler taraması, proje türü ve git dalı
 ├── Launcher.swift          Claude/Antigravity komutlarını güvenli şekilde başlatır
 ├── DirectUsage.swift       Claude ve Codex kotalarını doğrudan okur
+├── Updater.swift           Açılışta sürüm kontrolü ve kendini güncelleme
 ├── UsageTracker.swift      CodexBar ve yerel kullanım kaynakları
 ├── UsagePanel.swift        Halka göstergeler
 └── Themes.swift            Temalar ve ayar deposu
@@ -209,6 +210,8 @@ swift build -c release                 # derle
 Scripts/release.sh                     # dist/ altında zip ve dmg
 gh release create vX.Y.Z dist/UmayWorks.zip dist/UmayWorks.dmg
 ```
+
+Yeni sürüm: `VERSION`'ı artır, `Scripts/release.sh`, `gh release create`, **en son** `VERSION`'ı pushla. Önce pushlanırsa açık uygulamalar henüz olmayan sürümü görür; uygulama bunu fark edip güncellemeyi iptal eder ama kullanıcı boşuna uyarı görür.
 
 Self-test, XCTest gerektirmeyen ve `assert` tabanlı kontrollerden oluşur. Kapsadığı konular: Claude oturum yolu kodlaması, shell'e güvenli tırnaklama, proje taraması ve türü, `.git/HEAD` okuma, Claude/Codex kota yanıtlarının, CodexBar/`agy usage`/Codex çıktılarının ayrıştırılması, temalar ve yazı boyutu sınırları.
 
