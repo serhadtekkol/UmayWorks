@@ -8,6 +8,13 @@ final class UpdateStatus: ObservableObject {
     @Published var available: String?
     @Published var isChecking = false
     @Published var lastResult: String?
+    @Published var lastChecked: Date?
+
+    func record(remote: String?) {
+        lastChecked = Date()
+        lastResult = remote.map { Updater.isNewer($0, than: Updater.currentVersion) ? "\($0) yayında" : "Güncel" }
+            ?? "Kontrol edilemedi"
+    }
 }
 
 /// Checks the `VERSION` file on GitHub at launch and, if newer, offers to replace this app
@@ -56,8 +63,7 @@ enum Updater {
         Task {
             let remote = await fetchRemoteVersion()
             UpdateStatus.shared.isChecking = false
-            UpdateStatus.shared.lastResult = remote.map { isNewer($0, than: currentVersion) ? "\($0) yayında" : "Güncel" }
-                ?? "Kontrol edilemedi"
+            UpdateStatus.shared.record(remote: remote)
             guard let remote else {
                 fail("GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.")
                 return
@@ -79,8 +85,9 @@ enum Updater {
         // Only for the packaged app; `swift run` / self-test have no bundle version.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         Task {
-            guard let remote = await fetchRemoteVersion(),
-                  isNewer(remote, than: currentVersion) else { return }
+            let fetched = await fetchRemoteVersion()
+            UpdateStatus.shared.record(remote: fetched)
+            guard let remote = fetched, isNewer(remote, than: currentVersion) else { return }
             UpdateStatus.shared.available = remote
             // `--update-now`: skip the question (lets the whole flow be tested without a click).
             if CommandLine.arguments.contains("--update-now") {

@@ -772,6 +772,17 @@ struct SettingsView: View {
         return parts.joined(separator: " · ")
     }
 
+    private var updateLine: String {
+        if updateStatus.isChecking { return "Kontrol ediliyor…" }
+        guard let result = updateStatus.lastResult else { return "Henüz kontrol edilmedi" }
+        let when = updateStatus.lastChecked.map { " · son kontrol \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+        switch result {
+        case "Güncel": return "En son sürüm kullanılıyor" + when
+        case "Kontrol edilemedi": return "GitHub'a ulaşılamadı" + when
+        default: return "Yeni sürüm: \(result)" + when
+        }
+    }
+
     private let themeColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10)
@@ -780,17 +791,21 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             // Sürüm ve güncelleme
-            HStack(spacing: 8) {
-                Text("Sürüm \(Updater.currentVersion)")
-                    .font(.system(size: 12.5, weight: .semibold))
-                if let result = updateStatus.lastResult {
-                    Text(result)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sürüm \(Updater.currentVersion)")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(updateLine)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(updateStatus.available != nil ? Color.accentColor : .secondary)
                 }
                 Spacer(minLength: 0)
                 if updateStatus.isChecking {
                     ProgressView().controlSize(.small)
+                }
+                if updateStatus.available != nil {
+                    Button("Güncelle") { Updater.installAvailable() }
+                        .buttonStyle(.borderedProminent)
                 }
                 Button("Güncellemeleri kontrol et") {
                     Updater.checkManually()
