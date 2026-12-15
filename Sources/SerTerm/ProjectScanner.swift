@@ -497,7 +497,34 @@ enum ProjectScanner {
         if let gitDate = modificationDate(for: gitIndex), gitDate > latest {
             latest = gitDate
         }
+        if let fileDate = newestFileDate(in: directory, using: fm), fileDate > latest {
+            latest = fileDate
+        }
         return latest
+    }
+
+    /// Editing a file in a subfolder never touches the project folder's own mtime, so look inside.
+    /// shortcut: depth 6 / 20k entries cap and a fixed skip list, upgrade to FSEvents if large repos lag.
+    static func newestFileDate(in directory: URL, using fm: FileManager = .default) -> Date? {
+        let skip: Set<String> = ["node_modules", "build", "dist", "DerivedData", "Pods", "target", "vendor", "__pycache__", "venv"]
+        guard let walker = fm.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return nil }
+        var newest: Date?
+        var visited = 0
+        for case let url as URL in walker {
+            visited += 1
+            if visited > 20_000 { break }
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey])
+            if values?.isDirectory == true {
+                if skip.contains(url.lastPathComponent) || walker.level >= 6 { walker.skipDescendants() }
+                continue
+            }
+            if let date = values?.contentModificationDate, date > (newest ?? .distantPast) { newest = date }
+        }
+        return newest
     }
 
     private static func normalizePath(_ path: String) -> String {

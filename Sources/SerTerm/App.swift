@@ -266,6 +266,7 @@ struct ContentView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var isFullScreen: Bool = false
+    @ObservedObject private var updateStatus = UpdateStatus.shared
 
     private var isDark: Bool {
         settings.appearance.resolvedIsDark(systemColorScheme: colorScheme)
@@ -421,6 +422,22 @@ struct ContentView: View {
                 .buttonStyle(SubtleIconButtonStyle())
                 .help("Yeni sekme (⌘T)")
                 .accessibilityLabel("Yeni sekme")
+
+                if let version = updateStatus.available {
+                    Button {
+                        Updater.installAvailable()
+                    } label: {
+                        Label("Güncelle", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .foregroundStyle(.white)
+                            .background(Capsule().fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .help("UmayWorks \(version) yayında. Açık Claude/Antigravity oturumları /exit ile kapanır, uygulama güncellenip yeniden başlar.")
+                    .accessibilityLabel("Yeni güncelleme var, güncelle")
+                }
 
                 SettingsLink {
                     Image(systemName: "gearshape")
@@ -1074,6 +1091,7 @@ enum SelfTest {
         testAIToolSettings()
         testGitStatusReader()
         testAntigravityHistoryDetection()
+        testNewestFileDate()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -1086,6 +1104,26 @@ enum SelfTest {
             fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testNewestFileDate() {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("newest-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let sub = root.appendingPathComponent("app/src")
+        let skipped = root.appendingPathComponent("node_modules/pkg")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: skipped, withIntermediateDirectories: true)
+        let old = Date().addingTimeInterval(-3 * 86_400)
+        let edited = Date().addingTimeInterval(-60)
+        fm.createFile(atPath: sub.appendingPathComponent("a.swift").path, contents: Data())
+        fm.createFile(atPath: skipped.appendingPathComponent("x.js").path, contents: Data())
+        try? fm.setAttributes([.modificationDate: edited], ofItemAtPath: sub.appendingPathComponent("a.swift").path)
+        for dir in [sub, sub.deletingLastPathComponent(), root] {
+            try? fm.setAttributes([.modificationDate: old], ofItemAtPath: dir.path)
+        }
+        let newest = ProjectScanner.newestFileDate(in: root)
+        expect(newest.map { abs($0.timeIntervalSince(edited)) < 2 } ?? false, "newestFileDate finds nested edit, ignores node_modules")
     }
 
     private static func testAntigravityHistoryDetection() {
@@ -1295,6 +1333,7 @@ enum SelfTest {
             try fm.setAttributes([.modificationDate: now.addingTimeInterval(-60)], ofItemAtPath: beta.path)
             try fm.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: standaloneGit.path)
             try fm.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: standaloneManifest.path)
+            try fm.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: standaloneManifest.appendingPathComponent("Package.swift").path)
 
             let groups = ProjectScanner.scan(root: tempRoot)
             let allProjects = groups.flatMap(\.projects)

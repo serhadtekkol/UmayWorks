@@ -401,20 +401,25 @@ struct UsagePanelView: View {
         }
     }
 
-    /// One gauge per model group ("Gemini Models", "Claude and GPT models"): its tighter window.
+    /// "5 sa" and "Hafta" gauges like Claude/Codex; each shows the tighter model group, hover lists every group.
     private static func gauges(from groups: [AntigravityGroupUsage]) -> [UsageGaugeItem] {
-        groups.compactMap { group in
-            let metrics = [group.fiveHour, group.weekly].compactMap { $0 }
-            guard let tightest = metrics.min(by: { $0.percentRemaining < $1.percentRemaining }) else { return nil }
-            let lower = group.name.lowercased()
-            let label = lower.contains("gemini") ? "Gemini" : lower.contains("claude") ? "Claude" : String(group.name.prefix(6))
-            let window = tightest == group.weekly ? "Haftalık" : "5 saat"
+        let windows: [(id: String, label: String, title: String, pick: (AntigravityGroupUsage) -> AntigravityLimitMetric?)] = [
+            ("5h", "5 sa", "5 saat", { $0.fiveHour }),
+            ("week", "Hafta", "Haftalık", { $0.weekly }),
+        ]
+        return windows.compactMap { window in
+            let rows = groups.compactMap { group in window.pick(group).map { (group.name, $0) } }
+            guard let tightest = rows.min(by: { $0.1.percentRemaining < $1.1.percentRemaining })?.1 else { return nil }
+            let lines = rows.map { name, metric in
+                let reset = metric.resetDate.flatMap { UsageFormatter.relativeResetString(for: $0) }
+                return "\(name): %\(metric.percentRemaining) kalan" + (reset.map { " · \($0)" } ?? "")
+            }
             return UsageGaugeItem(
-                id: "agy-\(group.name)",
-                shortLabel: label,
+                id: "agy-\(window.id)",
+                shortLabel: window.label,
                 percentRemaining: Double(tightest.percentRemaining),
                 resetDate: tightest.resetDate,
-                detail: "\(group.name) · \(window)"
+                detail: ([window.title] + lines).joined(separator: "\n")
             )
         }
     }
@@ -498,12 +503,11 @@ private struct UsageGaugeItem: Identifiable, Equatable {
     }
 
     var tooltip: String {
-        var parts = detail.map { [$0] } ?? []
-        parts.append("Kalan %\(roundedPercent)")
+        if let detail { return detail }
         if let resetText = resetDate.flatMap({ UsageFormatter.relativeResetString(for: $0) }) {
-            parts.append(resetText)
+            return "Kalan %\(roundedPercent) · \(resetText)"
         }
-        return parts.joined(separator: " · ")
+        return "Kalan %\(roundedPercent)"
     }
 }
 

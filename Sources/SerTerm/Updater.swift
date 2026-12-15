@@ -1,6 +1,13 @@
 import AppKit
 import Foundation
 
+/// Drives the "Güncelle" button next to Settings; `available` is the newer remote version.
+@MainActor
+final class UpdateStatus: ObservableObject {
+    static let shared = UpdateStatus()
+    @Published var available: String?
+}
+
 /// Checks the `VERSION` file on GitHub at launch and, if newer, offers to replace this app
 /// with the latest release zip (the same artifact `install.sh` uses).
 enum Updater {
@@ -40,6 +47,7 @@ enum Updater {
                   let remote = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !remote.isEmpty, remote.count < 32,
                   isNewer(remote, than: currentVersion) else { return }
+            UpdateStatus.shared.available = remote
             // `--update-now`: skip the question (lets the whole flow be tested without a click).
             if CommandLine.arguments.contains("--update-now") {
                 await install(expected: remote)
@@ -49,11 +57,18 @@ enum Updater {
         }
     }
 
+    /// Toolbar button: start right away, no question.
+    @MainActor
+    static func installAvailable() {
+        guard let remote = UpdateStatus.shared.available, !isUpdating else { return }
+        Task { await install(expected: remote) }
+    }
+
     @MainActor
     private static func promptForUpdate(remote: String) {
         let alert = NSAlert()
         alert.messageText = "UmayWorks \(remote) yayında"
-        alert.informativeText = "Şu an \(currentVersion) sürümünü kullanıyorsunuz. Güncellerseniz uygulama yeniden başlar ve açık terminal sekmeleri kapanır."
+        alert.informativeText = "Şu an \(currentVersion) sürümünü kullanıyorsunuz. Güncellerseniz açık Claude/Antigravity oturumları /exit ile kapanır ve uygulama yeniden başlar."
         alert.addButton(withTitle: "Güncelle")
         alert.addButton(withTitle: "Daha sonra")
         present(alert) { response in
@@ -93,6 +108,8 @@ enum Updater {
         let progress = UpdateProgressWindow(screen: hidden.first?.screen ?? NSScreen.main)
         hidden.forEach { $0.orderOut(nil) }
         progress.show(status: "İndiriliyor…", fraction: nil)
+        // Claude/Antigravity sessions get `/exit` while the download runs, so they save their context.
+        let exiting = Task { await AppDelegate.sharedTabStore?.exitAllSessions() }
 
         func abort(_ message: String) {
             isUpdating = false
@@ -145,6 +162,8 @@ enum Updater {
         open "$2"
         rm -rf "$4"
         """
+        progress.show(status: "Oturumlar kapatılıyor…", fraction: 1)
+        await exiting.value
         let swapper = Process()
         swapper.executableURL = URL(fileURLWithPath: "/bin/sh")
         swapper.arguments = ["-c", script, "umayworks-update",

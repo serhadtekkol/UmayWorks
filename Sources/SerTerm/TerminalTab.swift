@@ -520,6 +520,16 @@ final class TabStore: ObservableObject {
         }
     }
 
+    /// Sends `/exit` to every tab running an AI CLI and waits (max 5 s) until they quit.
+    func exitAllSessions() async {
+        let running = tabs.filter { $0.isRunning && $0.activeCLITool != nil }
+        running.forEach { $0.terminalView.send(txt: "\u{15}/exit\r") }
+        let deadline = Date().addingTimeInterval(5)
+        while running.contains(where: { $0.isRunning && $0.activeCLITool != nil }), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
     func terminateAll() {
         processPollTask?.cancel()
         processPollTask = nil
