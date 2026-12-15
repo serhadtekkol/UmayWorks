@@ -744,6 +744,7 @@ struct SettingsView: View {
     @ViewState private var fontFamilies: [String] = TerminalFontConfig.installedMonospacedFamilies()
     @AppStorage(AIToolSettings.key) private var disabledTools = ""
     @ViewState private var installedTools: [CLITool: Bool] = [:]
+    @ObservedObject private var updateStatus = UpdateStatus.shared
 
     private var isDark: Bool {
         settings.appearance.resolvedIsDark(systemColorScheme: colorScheme)
@@ -778,6 +779,25 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            // Sürüm ve güncelleme
+            HStack(spacing: 8) {
+                Text("Sürüm \(Updater.currentVersion)")
+                    .font(.system(size: 12.5, weight: .semibold))
+                if let result = updateStatus.lastResult {
+                    Text(result)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if updateStatus.isChecking {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Güncellemeleri kontrol et") {
+                    Updater.checkManually()
+                }
+                .disabled(updateStatus.isChecking)
+            }
+
             // Yapay zeka araçları
             VStack(alignment: .leading, spacing: 8) {
                 Text("Yapay zeka araçları")

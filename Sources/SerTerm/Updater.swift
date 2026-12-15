@@ -6,6 +6,8 @@ import Foundation
 final class UpdateStatus: ObservableObject {
     static let shared = UpdateStatus()
     @Published var available: String?
+    @Published var isChecking = false
+    @Published var lastResult: String?
 }
 
 /// Checks the `VERSION` file on GitHub at launch and, if newer, offers to replace this app
@@ -35,17 +37,49 @@ enum Updater {
         return false
     }
 
+    /// Latest version on GitHub, or nil when it cannot be read.
+    static func fetchRemoteVersion() async -> String? {
+        var request = URLRequest(url: versionURL, timeoutInterval: 10)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let remote = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !remote.isEmpty, remote.count < 32 else { return nil }
+        return remote
+    }
+
+    /// Settings button: always answers, either the update question or "you are up to date".
+    @MainActor
+    static func checkManually() {
+        guard !UpdateStatus.shared.isChecking else { return }
+        UpdateStatus.shared.isChecking = true
+        Task {
+            let remote = await fetchRemoteVersion()
+            UpdateStatus.shared.isChecking = false
+            UpdateStatus.shared.lastResult = remote.map { isNewer($0, than: currentVersion) ? "\($0) yayında" : "Güncel" }
+                ?? "Kontrol edilemedi"
+            guard let remote else {
+                fail("GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.")
+                return
+            }
+            if isNewer(remote, than: currentVersion) {
+                UpdateStatus.shared.available = remote
+                promptForUpdate(remote: remote)
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "UmayWorks güncel"
+                alert.informativeText = "En son sürümü (\(currentVersion)) kullanıyorsunuz."
+                present(alert)
+            }
+        }
+    }
+
     @MainActor
     static func checkAtLaunch() {
         // Only for the packaged app; `swift run` / self-test have no bundle version.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         Task {
-            var request = URLRequest(url: versionURL, timeoutInterval: 10)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let remote = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !remote.isEmpty, remote.count < 32,
+            guard let remote = await fetchRemoteVersion(),
                   isNewer(remote, than: currentVersion) else { return }
             UpdateStatus.shared.available = remote
             // `--update-now`: skip the question (lets the whole flow be tested without a click).
