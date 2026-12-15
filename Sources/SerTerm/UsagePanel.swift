@@ -254,21 +254,15 @@ struct UsagePanelView: View {
             rowTooltip = Self.formatRowTooltip(title: title, detail: message, source: state.sourceTag)
 
         case .local(let groups):
-            if let primaryGroup = Self.primaryAntigravityGroup(from: groups) {
-                let gauges = Self.gauges(from: primaryGroup)
-                if gauges.isEmpty {
-                    content = .status("veri yok")
-                    isMuted = true
-                    rowTooltip = Self.formatRowTooltip(title: title, detail: "veri yok", source: state.sourceTag)
-                } else {
-                    content = .gauges(gauges)
-                    isMuted = false
-                    rowTooltip = Self.formatRowTooltip(title: title, detail: primaryGroup.name, source: state.sourceTag)
-                }
-            } else {
+            let gauges = Self.gauges(from: groups)
+            if gauges.isEmpty {
                 content = .status("aktif kullanım yok")
                 isMuted = true
                 rowTooltip = Self.formatRowTooltip(title: title, detail: "Aktif limit kullanımı yok", source: state.sourceTag)
+            } else {
+                content = .gauges(gauges)
+                isMuted = false
+                rowTooltip = Self.formatRowTooltip(title: title, detail: groups.map(\.name).joined(separator: ", "), source: state.sourceTag)
             }
 
         case .unavailable(let reason, _):
@@ -407,37 +401,22 @@ struct UsagePanelView: View {
         }
     }
 
-    private static func primaryAntigravityGroup(from groups: [AntigravityGroupUsage]) -> AntigravityGroupUsage? {
-        groups.min { lhs, rhs in
-            let lMin = min(lhs.fiveHour?.percentRemaining ?? 101, lhs.weekly?.percentRemaining ?? 101)
-            let rMin = min(rhs.fiveHour?.percentRemaining ?? 101, rhs.weekly?.percentRemaining ?? 101)
-            return lMin < rMin
-        }
-    }
-
-    private static func gauges(from group: AntigravityGroupUsage) -> [UsageGaugeItem] {
-        var result: [UsageGaugeItem] = []
-        if let fiveHour = group.fiveHour {
-            result.append(
-                UsageGaugeItem(
-                    id: "agy-5h-\(group.name)",
-                    shortLabel: "5 sa",
-                    percentRemaining: Double(fiveHour.percentRemaining),
-                    resetDate: fiveHour.resetDate
-                )
+    /// One gauge per model group ("Gemini Models", "Claude and GPT models"): its tighter window.
+    private static func gauges(from groups: [AntigravityGroupUsage]) -> [UsageGaugeItem] {
+        groups.compactMap { group in
+            let metrics = [group.fiveHour, group.weekly].compactMap { $0 }
+            guard let tightest = metrics.min(by: { $0.percentRemaining < $1.percentRemaining }) else { return nil }
+            let lower = group.name.lowercased()
+            let label = lower.contains("gemini") ? "Gemini" : lower.contains("claude") ? "Claude" : String(group.name.prefix(6))
+            let window = tightest == group.weekly ? "Haftalık" : "5 saat"
+            return UsageGaugeItem(
+                id: "agy-\(group.name)",
+                shortLabel: label,
+                percentRemaining: Double(tightest.percentRemaining),
+                resetDate: tightest.resetDate,
+                detail: "\(group.name) · \(window)"
             )
         }
-        if let weekly = group.weekly {
-            result.append(
-                UsageGaugeItem(
-                    id: "agy-week-\(group.name)",
-                    shortLabel: "Hafta",
-                    percentRemaining: Double(weekly.percentRemaining),
-                    resetDate: weekly.resetDate
-                )
-            )
-        }
-        return result
     }
 
     private static func compactWindowLabel(
@@ -508,6 +487,7 @@ private struct UsageGaugeItem: Identifiable, Equatable {
     let shortLabel: String
     let percentRemaining: Double
     let resetDate: Date?
+    var detail: String? = nil
 
     var clampedPercent: Double {
         max(0, min(100, percentRemaining))
@@ -518,10 +498,12 @@ private struct UsageGaugeItem: Identifiable, Equatable {
     }
 
     var tooltip: String {
+        var parts = detail.map { [$0] } ?? []
+        parts.append("Kalan %\(roundedPercent)")
         if let resetText = resetDate.flatMap({ UsageFormatter.relativeResetString(for: $0) }) {
-            return "Kalan %\(roundedPercent) · \(resetText)"
+            parts.append(resetText)
         }
-        return "Kalan %\(roundedPercent)"
+        return parts.joined(separator: " · ")
     }
 }
 

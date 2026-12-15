@@ -1300,7 +1300,8 @@ final class UsageViewModel: ObservableObject {
         refreshTask = Task.detached(priority: .utility) { [weak self] in
             // Direct sources first (same endpoints CodexBar uses); CodexBar only fills the gaps.
             let direct = DirectUsageService.fetchAll()
-            let missing = UsageProvider.allCases.filter { direct[$0] == nil }
+            // Antigravity: `agy usage` is the direct source (CodexBar wraps the same CLI but drops the model-group names).
+            let missing = UsageProvider.allCases.filter { direct[$0] == nil && $0 != .antigravity }
             let codexBarAvailable = CodexBarUsageService.isAvailable()
             let codexBarResult: CodexBarUsageService.FetchResult? = codexBarAvailable
                 ? CodexBarUsageService.fetchTracked(providers: missing)
