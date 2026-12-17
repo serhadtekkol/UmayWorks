@@ -119,4 +119,14 @@ final class NotchBridge {
         }
     }
 
+
+    /// `umayworks://tab/<UUID>` → that UUID; nil for any other form (umbar opens a tab with it).
+    nonisolated static func tabID(from url: URL) -> UUID? {
+        guard url.scheme?.lowercased() == "umayworks", url.host?.lowercased() == "tab",
+              url.query == nil, url.fragment == nil, url.user == nil, url.password == nil, url.port == nil
+        else { return nil }
+        let parts = url.path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].isEmpty else { return nil }
+        return UUID(uuidString: String(parts[1]))
+    }
 }

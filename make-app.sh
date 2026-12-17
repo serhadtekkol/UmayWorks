@@ -55,6 +55,17 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <string>UmayWorks</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.serhad.serterm</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>umayworks</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>

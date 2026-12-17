@@ -95,6 +95,8 @@ struct SerTermApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 740)
+        // umayworks:// links go to AppDelegate.application(_:open:); without this SwiftUI opens a new window per link.
+        .handlesExternalEvents(matching: [])
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Yeni Sekme") {
@@ -259,6 +261,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             return event
+        }
+    }
+
+    /// `umayworks://tab/<UUID>` from umbar selects that tab; anything else only brings UmayWorks forward.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let id = urls.lazy.compactMap(NotchBridge.tabID(from:)).first {
+            Self.focusTab(id)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -1175,6 +1186,7 @@ enum SelfTest {
         testNewestFileDate()
         testNotchHookParsing()
         testNotchBridgeEncoding()
+        testNotchURLParsing()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -1232,6 +1244,19 @@ enum SelfTest {
         let noFlash = NotchBridge.content(items: [], flash: nil, quotas: [])
         let empty = (try? NotchBridge.encode(noFlash, pid: 1, now: now)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         expect(empty?["flash"] == nil && (empty?["items"] as? [Any])?.isEmpty == true, "notch.json without flash")
+    }
+
+    private static func testNotchURLParsing() {
+        let id = UUID()
+        func parse(_ s: String) -> UUID? { URL(string: s).flatMap(NotchBridge.tabID(from:)) }
+        expect(parse("umayworks://tab/\(id.uuidString)") == id, "umayworks://tab/<UUID> parses")
+        expect(parse("UMAYWORKS://TAB/\(id.uuidString.lowercased())") == id, "scheme/host case-insensitive, lowercase UUID ok")
+        for bad in ["umayworks://tab/not-a-uuid", "umayworks://tab/", "umayworks://tab", "umayworks://tab/\(id.uuidString)/x",
+                    "umayworks://tab//\(id.uuidString)", "umayworks://tab/\(id.uuidString)?x=1", "umayworks://tab/\(id.uuidString)#f",
+                    "umayworks://user@tab/\(id.uuidString)", "umayworks://tab:80/\(id.uuidString)",
+                    "umayworks://other/\(id.uuidString)", "http://tab/\(id.uuidString)"] {
+            expect(parse(bad) == nil, "rejects \(bad)")
+        }
     }
 
     private static func testNewestFileDate() {
