@@ -346,6 +346,39 @@ struct UsagePanelView: View {
         )
     }
 
+    // MARK: - Notch quota gauges
+
+    struct QuotaGauge: Equatable {
+        let label: String
+        let remaining: Double
+        let tooltip: String
+    }
+
+    /// Percent-left gauges for the notch panel; empty when the provider has no percent data.
+    static func quotaGauges(_ provider: UsageProvider, in snapshot: UsageSnapshot) -> [QuotaGauge] {
+        let items: [UsageGaugeItem]
+        switch provider {
+        case .claude:
+            if case .codexBar(let w) = snapshot.claude { items = gauges(from: w) } else { items = [] }
+        case .codex:
+            switch snapshot.codex {
+            case .codexBar(let w): items = gauges(from: w)
+            case .local(let data): items = gauges(from: data)
+            default: items = []
+            }
+        case .antigravity:
+            switch snapshot.antigravity {
+            case .codexBar(let w): items = gauges(from: w)
+            case .local(let groups): items = gauges(from: groups)
+            default: items = []
+            }
+        case .gemini:
+            if case .codexBar(let w) = snapshot.gemini { items = gauges(from: w) } else { items = [] }
+        }
+        return items.map { QuotaGauge(label: $0.shortLabel == "5 sa" ? "5 saat" : $0.shortLabel == "Hafta" ? "Haftalık" : $0.shortLabel,
+                                      remaining: $0.clampedPercent, tooltip: $0.tooltip) }
+    }
+
     // MARK: - Gauge Mapping Helpers
 
     private static func gauges(from windows: [CodexBarRateWindow]) -> [UsageGaugeItem] {

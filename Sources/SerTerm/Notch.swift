@@ -1,0 +1,553 @@
+import AppKit
+import Combine
+import SwiftUI
+
+// MARK: - Task status from Claude Code hooks
+
+enum TaskState: Int, Comparable, Sendable {
+    case question = 0, working, done, idle
+    static func < (a: TaskState, b: TaskState) -> Bool { a.rawValue < b.rawValue }
+}
+
+struct HookStatus: Equatable, Sendable {
+    var state: TaskState
+    var detail: String
+    var model: String?
+}
+
+/// Claude tabs started by UmayWorks get per-launch hooks (`claude --settings`) that copy each hook
+/// payload to `$UMAYWORKS_STATUS_FILE`. The user's own `~/.claude/settings.json` is never touched.
+enum TaskStatusHooks {
+    static let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("umayworks-status")
+
+    static func statusFile(for id: UUID) -> String {
+        directory.appendingPathComponent("\(id.uuidString).json").path
+    }
+
+    static let settingsJSON: String = {
+        // tmp + mv: the app never reads a half-written payload.
+        let command = #"f="$UMAYWORKS_STATUS_FILE"; if [ -n "$f" ]; then cat > "$f.tmp" && mv -f "$f.tmp" "$f"; else cat > /dev/null; fi"#
+        let hook: [[String: Any]] = [["hooks": [["type": "command", "command": command]]]]
+        let settings: [String: Any] = ["hooks": [
+            "UserPromptSubmit": hook, "PreToolUse": hook, "Notification": hook, "Stop": hook,
+        ]]
+        let data = (try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys])) ?? Data()
+        return String(data: data, encoding: .utf8) ?? "{}"
+    }()
+
+    /// Turns one hook payload into a status line; nil when the event changes nothing.
+    static func parse(_ data: Data) -> HookStatus? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let event = json["hook_event_name"] as? String else { return nil }
+        let model = (json["model"] as? String).map(prettyModel)
+        switch event {
+        case "UserPromptSubmit":
+            return HookStatus(state: .working, detail: "Düşünüyor…", model: model)
+        case "PreToolUse":
+            let tool = json["tool_name"] as? String ?? ""
+            let input = json["tool_input"] as? [String: Any] ?? [:]
+            if tool == "AskUserQuestion" {
+                let first = (input["questions"] as? [[String: Any]])?.first
+                let text = first?["question"] as? String ?? "Bir sorusu var"
+                return HookStatus(state: .question, detail: "Soru: " + oneLine(text), model: model)
+            }
+            if tool == "ExitPlanMode" {
+                return HookStatus(state: .question, detail: "Soru: Planı onaylıyor musun?", model: model)
+            }
+            return HookStatus(state: .working, detail: activity(tool: tool, input: input), model: model)
+        case "Notification":
+            // idle_prompt only means "waiting for your next message", not a question.
+            let message = json["message"] as? String ?? "Onay bekliyor"
+            if (json["notification_type"] as? String) == "idle_prompt" || message.lowercased().contains("waiting for your input") { return nil }
+            return HookStatus(state: .question, detail: "Soru: " + oneLine(message), model: model)
+        case "Stop":
+            let last = json["last_assistant_message"] as? String ?? ""
+            return HookStatus(state: .done, detail: last.isEmpty ? "Bitti" : "Bitti: " + oneLine(last), model: model)
+        default:
+            return nil
+        }
+    }
+
+    static func activity(tool: String, input: [String: Any]) -> String {
+        let file = (input["file_path"] as? String ?? input["notebook_path"] as? String)
+            .map { URL(fileURLWithPath: $0).lastPathComponent }
+        switch tool {
+        case "Edit", "Write", "MultiEdit", "NotebookEdit": return "Düzenliyor: " + (file ?? "dosya")
+        case "Read": return "Okuyor: " + (file ?? "dosya")
+        case "Bash": return "Komut: " + oneLine(input["command"] as? String ?? "")
+        case "Grep", "Glob": return "Arıyor: " + oneLine(input["pattern"] as? String ?? "")
+        case "WebFetch", "WebSearch": return "Web'de arıyor"
+        case "Task", "Agent": return "Alt görev çalıştırıyor"
+        default: return tool.isEmpty ? "Çalışıyor" : "Araç: " + tool
+        }
+    }
+
+    /// "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5".
+    static func prettyModel(_ id: String) -> String {
+        let parts = id.split(separator: "-").map(String.init).filter { $0 != "claude" && $0.count < 8 && $0 != "latest" }
+        guard let name = parts.first(where: { Int($0) == nil }) else { return id }
+        let numbers = parts.filter { Int($0) != nil }.prefix(2)
+        return ([name.prefix(1).uppercased() + name.dropFirst()] + [numbers.joined(separator: ".")])
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static func oneLine(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > 90 ? String(trimmed.prefix(90)) + "…" : trimmed
+    }
+}
+
+/// Last time the tab's process printed anything; written on SwiftTerm's I/O thread.
+final class OutputClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    func touch() { lock.lock(); last = Date(); lock.unlock() }
+    var lastOutput: Date { lock.lock(); defer { lock.unlock() }; return last }
+}
+
+// MARK: - Model
+
+struct NotchTaskItem: Identifiable, Equatable {
+    let id: UUID
+    let index: Int
+    let project: String
+    let tool: String
+    let model: String?
+    let state: TaskState
+    let detail: String
+    let since: Date
+}
+
+struct NotchQuota: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let gauges: [UsagePanelView.QuotaGauge]
+}
+
+@MainActor
+final class NotchModel: ObservableObject {
+    @Published private(set) var items: [NotchTaskItem] = []
+    @Published var expanded = false
+    @Published private(set) var lastDone: NotchTaskItem?
+    var onQuestion: ((NotchTaskItem) -> Void)?
+
+    private struct Cache {
+        var mtime: Date?
+        var hook: HookStatus?
+        var since = Date()
+        var fallbackWorking: Bool?
+        var lastState: TaskState?
+    }
+    private var cache: [UUID: Cache] = [:]
+    private weak var tabStore: TabStore?
+    private var timer: Timer?
+
+    init(tabStore: TabStore?) {
+        self.tabStore = tabStore
+        // Not wiped at launch: a second UmayWorks copy may be using it. Files are per-tab UUID, so stale ones are inert.
+        try? FileManager.default.createDirectory(at: TaskStatusHooks.directory, withIntermediateDirectories: true)
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    var counts: [TaskState: Int] { Dictionary(grouping: items, by: \.state).mapValues(\.count) }
+
+    func refresh() {
+        guard let tabs = tabStore?.tabs else { return }
+        let now = Date()
+        var next: [NotchTaskItem] = []
+        var seen = Set<UUID>()
+        for (offset, tab) in tabs.enumerated() {
+            guard let tool = tab.activeCLITool else { continue }
+            seen.insert(tab.id)
+            var entry = cache[tab.id] ?? Cache()
+            let path = TaskStatusHooks.statusFile(for: tab.id)
+            let mtime = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            if let mtime, mtime != entry.mtime, let data = FileManager.default.contents(atPath: path) {
+                entry.mtime = mtime
+                if let status = TaskStatusHooks.parse(data) {
+                    if status.state != entry.hook?.state { entry.since = mtime }
+                    entry.hook = HookStatus(state: status.state, detail: status.detail, model: status.model ?? entry.hook?.model)
+                }
+            }
+            let quiet = now.timeIntervalSince(tab.outputClock.lastOutput)
+            var state: TaskState
+            var detail: String
+            var since = entry.since
+            if var hook = entry.hook {
+                // Esc interrupts a turn without a Stop hook; a silent "working" tab is really waiting.
+                if hook.state == .working && quiet > 15 { hook = HookStatus(state: .idle, detail: "Bekliyor", model: hook.model) }
+                state = hook.state
+                detail = hook.detail
+            } else {
+                // No hooks (Antigravity, or claude typed by hand): output activity is all we know.
+                let working = quiet < 3
+                if working != entry.fallbackWorking { entry.fallbackWorking = working; entry.since = now; since = now }
+                state = working ? .working : .idle
+                detail = working ? "Çalışıyor" : "Bekliyor"
+            }
+            let item = NotchTaskItem(
+                id: tab.id, index: offset + 1, project: tab.title, tool: tool.displayName,
+                model: entry.hook?.model, state: state, detail: detail, since: since
+            )
+            if state == .question && entry.lastState != .question { onQuestion?(item) }
+            if state == .done && entry.lastState == .working { lastDone = item }
+            entry.lastState = state
+            cache[tab.id] = entry
+            next.append(item)
+        }
+        cache = cache.filter { seen.contains($0.key) }
+        next.sort { ($0.state, $0.index) < ($1.state, $1.index) }
+        if next != items { items = next }
+    }
+}
+
+// MARK: - Views
+
+private enum NotchPalette {
+    static let question = Color(red: 1, green: 0.62, blue: 0.18)
+    static let working = Color(red: 0.35, green: 0.66, blue: 1)
+    static let done = Color(red: 0.31, green: 0.83, blue: 0.53)
+    static let muted = Color(white: 0.73)
+    static let row = Color(white: 0.07)
+}
+
+struct NotchStateIcon: View {
+    let state: TaskState
+    @ViewState private var spin = false
+
+    var body: some View {
+        switch state {
+        case .question:
+            Circle().fill(NotchPalette.question).frame(width: 9, height: 9)
+        case .working:
+            Circle().trim(from: 0, to: 0.7)
+                .stroke(NotchPalette.working, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .frame(width: 11, height: 11)
+                .rotationEffect(.degrees(spin ? 360 : 0))
+                .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: spin)
+                .onAppear { spin = true }
+        case .done:
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(NotchPalette.done)
+        case .idle:
+            Circle().stroke(Color(white: 0.4), lineWidth: 2).frame(width: 8, height: 8)
+        }
+    }
+}
+
+struct NotchExpandedView: View {
+    let items: [NotchTaskItem]
+    let quotas: [NotchQuota]
+    let topInset: CGFloat
+    var now = Date()
+    let onSelect: (UUID) -> Void
+
+    private func count(_ s: TaskState) -> Int { items.filter { $0.state == s }.count }
+
+    private func elapsed(_ item: NotchTaskItem) -> String {
+        let minutes = Int(now.timeIntervalSince(item.since) / 60)
+        let text = minutes < 1 ? "şimdi" : minutes < 60 ? "\(minutes) dk" : "\(minutes / 60) sa"
+        return item.state == .done && minutes >= 1 ? text + " önce" : text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(items.isEmpty ? "Görevler" : "Görevler · \(items.count) sekme").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                chip(count(.question), "soru", NotchPalette.question)
+                chip(count(.working), "çalışıyor", NotchPalette.working)
+                chip(count(.done), "bitti", NotchPalette.done)
+                chip(count(.idle), "boşta", NotchPalette.muted)
+            }
+            .padding(.horizontal, 6)
+
+            if items.isEmpty {
+                Text("Açık Claude ya da Antigravity sekmesi yok")
+                    .font(.system(size: 12)).foregroundStyle(NotchPalette.muted)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+            } else {
+                ScrollView {
+                    VStack(spacing: 5) {
+                        ForEach(items) { row($0) }
+                    }
+                }
+                .frame(maxHeight: min(CGFloat(items.count) * 57, 460))
+            }
+
+            if !quotas.isEmpty {
+                Divider().overlay(Color(white: 0.15))
+                Text("Kotalar · kalan").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 6)
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(quotas) { quotaCard($0) }
+                }
+            }
+            Text("Bir satıra tıklayınca o sekme açılır")
+                .font(.system(size: 11)).foregroundStyle(Color(white: 0.55))
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.top, topInset + 8)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+        .frame(width: 660)
+        .foregroundStyle(Color(white: 0.95))
+        .background(UnevenRoundedRectangle(bottomLeadingRadius: 26, bottomTrailingRadius: 26).fill(.black))
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private func chip(_ n: Int, _ label: String, _ color: Color) -> some View {
+        if n > 0 {
+            Text("\(n) \(label)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(color.opacity(0.16)))
+        }
+    }
+
+    private func row(_ item: NotchTaskItem) -> some View {
+        let isQuestion = item.state == .question
+        return Button { onSelect(item.id) } label: {
+            HStack(spacing: 12) {
+                NotchStateIcon(state: item.state).frame(width: 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(item.project).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                        Text("Sekme \(item.index) · \(item.tool)").font(.system(size: 11)).foregroundStyle(NotchPalette.muted)
+                        if let model = item.model {
+                            Text(model)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.91, green: 0.84, blue: 1))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(red: 0.17, green: 0.11, blue: 0.24)))
+                        }
+                    }
+                    Text(item.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isQuestion ? Color(red: 1, green: 0.81, blue: 0.59)
+                                         : item.state == .done ? Color(red: 0.62, green: 0.89, blue: 0.73) : NotchPalette.muted)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                if isQuestion {
+                    Text("Cevapla")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(NotchPalette.question))
+                } else {
+                    Text(elapsed(item)).font(.system(size: 12)).monospacedDigit().foregroundStyle(NotchPalette.muted)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(isQuestion ? Color(red: 0.16, green: 0.11, blue: 0.05) : NotchPalette.row)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(isQuestion ? Color(red: 0.42, green: 0.26, blue: 0.08) : .clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.project), \(item.detail). Sekmeye git")
+    }
+
+    private func quotaCard(_ quota: NotchQuota) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(quota.title).font(.system(size: 12, weight: .semibold))
+            ForEach(quota.gauges, id: \.label) { gauge in
+                let low = gauge.remaining < 25
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(gauge.label).font(.system(size: 11)).foregroundStyle(NotchPalette.muted)
+                        Spacer()
+                        Text("%\(Int(gauge.remaining.rounded()))").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(low ? NotchPalette.question : Color(white: 0.95))
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(white: 0.14))
+                            Capsule().fill(low ? NotchPalette.question : NotchPalette.working)
+                                .frame(width: geo.size.width * max(0, min(1, gauge.remaining / 100)))
+                        }
+                    }
+                    .frame(height: 5)
+                }
+                .help(gauge.tooltip)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(NotchPalette.row))
+    }
+}
+
+/// The black pill that sits on (or replaces) the notch while collapsed.
+struct NotchCollapsedView: View {
+    @ObservedObject var model: NotchModel
+    let size: CGSize
+
+    var body: some View {
+        let counts = model.counts
+        HStack {
+            if let q = counts[.question], q > 0 {
+                NotchStateIcon(state: .question)
+                Spacer()
+                Text("\(q) soru").foregroundStyle(NotchPalette.question)
+            } else if let w = counts[.working], w > 0 {
+                NotchStateIcon(state: .working)
+                Spacer()
+                Text("\(w)").foregroundStyle(NotchPalette.working)
+            } else if let done = model.lastDone, Date().timeIntervalSince(done.since) < 8 {
+                NotchStateIcon(state: .done)
+                Spacer()
+                Text("\(done.project) bitti").foregroundStyle(NotchPalette.done).lineLimit(1)
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .monospacedDigit()
+        .padding(.horizontal, 14)
+        .frame(width: size.width, height: size.height)
+        .background(UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14).fill(.black))
+    }
+}
+
+struct NotchRootView: View {
+    @ObservedObject var model: NotchModel
+    @ObservedObject var usage: UsageViewModel
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
+    let collapsedSize: CGSize
+    let topInset: CGFloat
+    let onSelect: (UUID) -> Void
+
+    var body: some View {
+        if model.expanded {
+            NotchExpandedView(items: model.items, quotas: quotas, topInset: topInset, onSelect: onSelect)
+        } else {
+            NotchCollapsedView(model: model, size: collapsedSize)
+        }
+    }
+
+    private var quotas: [NotchQuota] {
+        UsageProvider.allCases.compactMap { provider in
+            guard AIToolSettings.isEnabled(provider.cliTool, disabled: disabledTools) else { return nil }
+            let gauges = UsagePanelView.quotaGauges(provider, in: usage.snapshot)
+            return gauges.isEmpty ? nil : NotchQuota(id: provider.displayName, title: provider.displayName, gauges: gauges)
+        }
+    }
+}
+
+// MARK: - Panel
+
+/// Borderless panel pinned to the top centre of the notched screen (or the main screen).
+@MainActor
+final class NotchController {
+    private let panel: NSPanel
+    private let host: NSHostingView<NotchRootView>
+    private let model: NotchModel
+    private var mouseTimer: Timer?
+    private var holdUntil = Date.distantPast
+    private var observers: [AnyCancellable] = []
+    private var geometry: (screen: NSScreen, notch: CGSize)
+
+    init(model: NotchModel, usage: UsageViewModel, onSelect: @escaping (UUID) -> Void) {
+        self.model = model
+        geometry = Self.measure()
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        weak var weakModel = model
+        host = NSHostingView(rootView: NotchRootView(
+            model: model, usage: usage,
+            collapsedSize: geometry.notch, topInset: geometry.notch.height,
+            onSelect: { id in
+                weakModel?.expanded = false
+                onSelect(id)
+            }
+        ))
+        host.sizingOptions = []
+        panel.contentView = host
+
+        model.onQuestion = { [weak self] item in self?.announce(item) }
+        model.$expanded.removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.layout() }
+        }.store(in: &observers)
+        model.$items.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.layout() }
+        }.store(in: &observers)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.screensChanged() }.store(in: &observers)
+
+        // shortcut: 10 Hz poll of the mouse position (works while another app is active), switch to a tracking area if it ever shows in CPU profiles.
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackMouse() }
+        }
+        layout()
+        panel.orderFrontRegardless()
+    }
+
+    /// Notch size from the screen's auxiliary areas; a 200 pt pill under the menu bar elsewhere.
+    private static func measure() -> (NSScreen, CGSize) {
+        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            return (screen, CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top))
+        }
+        let menuBar = max(24, screen.frame.maxY - screen.visibleFrame.maxY)
+        return (screen, CGSize(width: 200, height: menuBar))
+    }
+
+    private func screensChanged() {
+        geometry = Self.measure()
+        host.rootView = NotchRootView(
+            model: model, usage: host.rootView.usage,
+            collapsedSize: geometry.notch, topInset: geometry.notch.height, onSelect: host.rootView.onSelect
+        )
+        layout()
+    }
+
+    private var collapsedWidth: CGFloat {
+        let busy = model.items.contains { $0.state == .question || $0.state == .working }
+        return geometry.notch.width + (busy || model.lastDone != nil ? 150 : 0)
+    }
+
+    private func layout() {
+        let size: CGSize
+        if model.expanded {
+            host.frame.size = CGSize(width: 660, height: 2000)
+            size = CGSize(width: 660, height: min(host.fittingSize.height, geometry.screen.frame.height * 0.85))
+        } else {
+            size = CGSize(width: collapsedWidth, height: geometry.notch.height)
+            host.rootView = NotchRootView(
+                model: model, usage: host.rootView.usage,
+                collapsedSize: size, topInset: geometry.notch.height, onSelect: host.rootView.onSelect
+            )
+        }
+        let frame = geometry.screen.frame
+        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        panel.ignoresMouseEvents = !model.expanded
+    }
+
+    private func trackMouse() {
+        let point = NSEvent.mouseLocation
+        if model.expanded {
+            if !panel.frame.insetBy(dx: -10, dy: -10).contains(point) && Date() > holdUntil {
+                model.expanded = false
+            }
+        } else if panel.frame.contains(point) {
+            model.expanded = true
+        }
+    }
+
+    /// A new question opens the panel for a few seconds, unless that tab is already in front.
+    private func announce(_ item: NotchTaskItem) {
+        if NSApp.isActive, let store = AppDelegate.sharedTabStore, !store.showDashboard, store.selectedTabID == item.id { return }
+        NSSound(named: "Glass")?.play()
+        holdUntil = Date().addingTimeInterval(6)
+        model.expanded = true
+    }
+}

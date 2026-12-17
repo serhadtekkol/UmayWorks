@@ -55,6 +55,7 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
 
     let terminalView: LocalProcessTerminalView
     let hostView: TerminalPaddedHostView
+    let outputClock = OutputClock()
 
     private let launchSpec: ShellLaunchSpec
     private var appliedThemeKey: String?
@@ -88,6 +89,8 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
         self.hostView = TerminalPaddedHostView(terminalView: termView)
 
         termView.processDelegate = self
+        let clock = outputClock
+        termView.setProcessOutputHandler { clock.touch() }
 
         applyFont(family: fontFamily, size: fontSize)
         applyTheme(theme, isDark: isDark)
@@ -100,7 +103,8 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
         terminalView.startProcess(
             executable: launchSpec.executable,
             args: launchSpec.arguments,
-            environment: launchSpec.environment,
+            // Hooks of `claude --settings` write this tab's status here (see TaskStatusHooks).
+            environment: launchSpec.environment + ["UMAYWORKS_STATUS_FILE=\(TaskStatusHooks.statusFile(for: id))"],
             execName: nil,
             currentDirectory: launchSpec.workingDirectory
         )
@@ -365,7 +369,7 @@ final class TabStore: ObservableObject {
     ) -> TerminalTab {
         let spec = Launcher.commandLaunchSpec(
             binaryPath: binaryPath,
-            arguments: mode.arguments,
+            arguments: mode.arguments + (kind == .claude ? ["--settings", TaskStatusHooks.settingsJSON] : []),
             directory: project.path
         )
         let cmdLabel = ([kind.binaryName ?? ""] + mode.arguments).joined(separator: " ")

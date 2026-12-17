@@ -66,6 +66,13 @@
 - Ayarlar'da Claude, Antigravity, Codex ve Gemini tek tek açılıp kapatılabilir; kurulu olup olmadıkları da görünür.
 - Kapalı araçlar kullanım panelinde, proje düğmelerinde, menülerde ve "nasıl açılsın?" sorusunda gösterilmez. Codex ve Gemini şimdilik yalnızca kullanım göstergesi olarak desteklenir.
 
+**Notch görev paneli**
+- Notch'un üzerine gelince açık Claude ve Antigravity sekmeleri listelenir: proje, sekme numarası, araç, model ve o an ne yapıldığı (*Düzenliyor: …*, *Komut: …*, *Soru: …*, *Bitti: …*). Altında 5 saatlik ve haftalık kalan kotalar görünür.
+- Bir satıra tıklayınca UmayWorks öne gelir ve o sekme seçilir.
+- Kapalı notch'un yanında soru varsa turuncu nokta, çalışan varsa dönen işaret ve sayı görünür. Yeni bir soru gelince kısa bir ses çalar ve panel birkaç saniye açılır.
+- Ayrıntılı durum yalnızca UmayWorks'ün başlattığı Claude sekmelerinde vardır: bu sekmeler `claude --settings` ile, yalnızca o oturuma ait hook'larla açılır ve `~/.claude/settings.json` değiştirilmez. Antigravity ve elle yazılan `claude` için yalnızca *Çalışıyor / Bekliyor* gösterilir.
+- Notch'u olmayan ekranlarda panel menü çubuğunun ortasında durur.
+
 **Kullanım göstergeleri**
 - Claude, Codex, Antigravity ve Gemini için **5 saatlik** ve **haftalık** pencerede kalan kotayı gösteren halka göstergeler.
 - Göstergenin üzerine gelince kalan yüzde ve sıfırlanmaya kalan süre görünür (ör. *Kalan %86 · 3 sa 23 dk sonra sıfırlanır*).
@@ -186,6 +193,7 @@ Veri 3 dakikada bir ve paneldeki ↻ düğmesiyle yenilenir. `SerTerm --usage-pr
 ## Gizlilik
 
 - Telemetri yok. Ağ istekleri: Claude kotası için `api.anthropic.com`, açılışta sürüm kontrolü için `raw.githubusercontent.com` ve güncelleme indirilirken `github.com`.
+- Notch paneli için Claude hook'ları her olayı geçici klasördeki (`$TMPDIR/umayworks-status/`) sekmeye ait bir dosyaya yazar. Bu dosyalar bilgisayardan çıkmaz.
 - Claude oturum anahtarı yalnızca bu istekte kullanılır. Hiçbir yere kaydedilmez, gösterilmez ya da log'a yazılmaz. macOS ilk seferde Anahtar Zinciri erişimi için izin isteyebilir.
 - CodexBar çıktısından yalnızca sağlayıcı adı, yüzdeler, pencere süreleri ve sıfırlanma zamanları okunur. Hesap e-postası ve kimlik bilgileri hiçbir zaman çözümlenmez, gösterilmez ve saklanmaz.
 - Araç logoları dağıtılmaz. CodexBar kuruluysa onun paketinden çalışma anında okunur, değilse SF Symbols kullanılır. Logolar sahiplerinin ticari markalarıdır.

@@ -20,19 +20,22 @@ enum SerTermEntry {
                 for p in paths { git[p] = GitStatusReader.read(path: p) }
                 let dark = CommandLine.arguments.contains("--dark")
                 let settingsShot = CommandLine.arguments.contains("--settings")
+                let notchShot = CommandLine.arguments.contains("--notch")
                 let view = Group {
-                    if settingsShot {
+                    if notchShot {
+                        NotchExpandedView(items: SelfTest.sampleNotchItems, quotas: SelfTest.sampleNotchQuotas, topInset: 32, onSelect: { _ in })
+                    } else if settingsShot {
                         SettingsView(settings: SettingsStore())
                     } else {
                         DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git)
                     }
                 }
-                    .frame(width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
+                    .frame(width: notchShot ? 700 : settingsShot ? 520 : 1100, height: notchShot ? 620 : settingsShot ? 820 : 900)
                     .background(dark ? Color(white: 0.11) : Color.white)
                     .environment(\.colorScheme, dark ? .dark : .light)
                 _ = NSApplication.shared
                 let host = NSHostingView(rootView: view)
-                host.frame = NSRect(x: 0, y: 0, width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
+                host.frame = NSRect(x: 0, y: 0, width: notchShot ? 700 : settingsShot ? 520 : 1100, height: notchShot ? 620 : settingsShot ? 820 : 900)
                 let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = host
                 host.layoutSubtreeIfNeeded()
@@ -64,7 +67,7 @@ struct SerTermApp: App {
     @StateObject private var settings: SettingsStore
     @StateObject private var tabStore: TabStore
     @StateObject private var projectsViewModel = ProjectsViewModel()
-    @StateObject private var usageViewModel = UsageViewModel()
+    @StateObject private var usageViewModel: UsageViewModel
     @ViewState private var showSidebar: Bool = true
     @ViewState private var isSearchFocused: Bool = false
 
@@ -75,6 +78,10 @@ struct SerTermApp: App {
         _tabStore = StateObject(wrappedValue: store)
         AppDelegate.sharedSettings = settingsStore
         AppDelegate.sharedTabStore = store
+        // One instance for the sidebar and the notch, so quotas are polled once.
+        let usage = UsageViewModel()
+        _usageViewModel = StateObject(wrappedValue: usage)
+        AppDelegate.sharedUsage = usage
     }
 
     var body: some Scene {
@@ -182,13 +189,30 @@ struct SerTermApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var sharedTabStore: TabStore?
     static weak var sharedSettings: SettingsStore?
+    static weak var sharedUsage: UsageViewModel?
     private var keyMonitor: Any?
+    private var notch: NotchController?
+
+    /// Notch row click: bring the main window forward with that tab selected.
+    static func focusTab(_ id: UUID) {
+        guard let store = sharedTabStore else { return }
+        store.selectTab(id: id)
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { !($0 is NSPanel) && $0.styleMask.contains(.fullSizeContentView) }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        store.selectedTab?.focus()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         Self.sharedSettings?.applyAppearance()
         NSApp.activate(ignoringOtherApps: true)
         Updater.checkAtLaunch()
+        if let usage = Self.sharedUsage {
+            notch = NotchController(model: NotchModel(tabStore: Self.sharedTabStore), usage: usage, onSelect: { Self.focusTab($0) })
+        }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -1102,6 +1126,29 @@ private struct WindowDragArea: NSViewRepresentable {
 // MARK: - Self-Test Runner (`SerTerm --self-test`)
 
 enum SelfTest {
+    // Sample rows for `--render-dashboard <png> --notch`.
+    static var sampleNotchItems: [NotchTaskItem] {
+        let now = Date()
+        func item(_ i: Int, _ p: String, _ t: String, _ m: String?, _ s: TaskState, _ d: String, _ min: Double) -> NotchTaskItem {
+            NotchTaskItem(id: UUID(), index: i, project: p, tool: t, model: m, state: s, detail: d, since: now.addingTimeInterval(-min * 60))
+        }
+        return [
+            item(1, "kelime", "Claude", "Opus 5.5", .question, "Soru: HomeView.swift dosyasını yeniden yazayım mı?", 1),
+            item(2, "serterm", "Claude", "Opus 5.5", .working, "Düzenliyor: Notch.swift", 4),
+            item(3, "aydinlatici", "Antigravity", nil, .working, "Çalışıyor", 1),
+            item(5, "qgc", "Claude", "Haiku 5.5", .done, "Bitti: testler geçti, 3 dosya değişti", 12),
+            item(7, "geminimcp", "Claude", "Sonnet 5.5", .idle, "Bekliyor", 60),
+        ]
+    }
+    static var sampleNotchQuotas: [NotchQuota] {
+        func g(_ l: String, _ r: Double) -> UsagePanelView.QuotaGauge { .init(label: l, remaining: r, tooltip: "") }
+        return [
+            NotchQuota(id: "c", title: "Claude", gauges: [g("5 saat", 82), g("Haftalık", 92)]),
+            NotchQuota(id: "a", title: "Antigravity", gauges: [g("5 saat", 100), g("Haftalık", 20)]),
+            NotchQuota(id: "x", title: "Codex", gauges: [g("5 saat", 100), g("Haftalık", 100)]),
+        ]
+    }
+
     private static var failures: [String] = []
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -1127,6 +1174,7 @@ enum SelfTest {
         testGitStatusReader()
         testAntigravityHistoryDetection()
         testNewestFileDate()
+        testNotchHookParsing()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -1139,6 +1187,26 @@ enum SelfTest {
             fputs("UmayWorks self-test failed with \(failures.count) error(s).\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testNotchHookParsing() {
+        func parse(_ json: String) -> HookStatus? { TaskStatusHooks.parse(Data(json.utf8)) }
+        expect(TaskStatusHooks.prettyModel("claude-opus-5-5") == "Opus 5.5", "prettyModel opus")
+        expect(TaskStatusHooks.prettyModel("claude-sonnet-4-5-20250929") == "Sonnet 4.5", "prettyModel dated")
+        expect(TaskStatusHooks.prettyModel("claude-haiku-5-5") == "Haiku 5.5", "prettyModel haiku")
+        let edit = parse(#"{"hook_event_name":"PreToolUse","model":"claude-opus-5-5","tool_name":"Edit","tool_input":{"file_path":"/a/b/Notch.swift"}}"#)
+        expect(edit == HookStatus(state: .working, detail: "Düzenliyor: Notch.swift", model: "Opus 5.5"), "PreToolUse Edit: \(String(describing: edit))")
+        let ask = parse(#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Silelim mi?"}]}}"#)
+        expect(ask?.state == .question && ask?.detail == "Soru: Silelim mi?", "AskUserQuestion is a question")
+        let perm = parse(#"{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}"#)
+        expect(perm?.state == .question, "permission prompt is a question")
+        expect(parse(#"{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"waiting"}"#) == nil, "idle_prompt ignored")
+        let stop = parse(#"{"hook_event_name":"Stop","last_assistant_message":"Testler geçti.\nDetay"}"#)
+        expect(stop == HookStatus(state: .done, detail: "Bitti: Testler geçti.", model: nil), "Stop: \(String(describing: stop))")
+        expect(parse("not json") == nil && parse(#"{"hook_event_name":"SessionStart"}"#) == nil, "unknown input ignored")
+        let settings = (try? JSONSerialization.jsonObject(with: Data(TaskStatusHooks.settingsJSON.utf8))) as? [String: Any]
+        let hooks = settings?["hooks"] as? [String: Any]
+        expect(Set(hooks?.keys.map { $0 } ?? []) == ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"], "hook settings JSON valid")
     }
 
     private static func testNewestFileDate() {
