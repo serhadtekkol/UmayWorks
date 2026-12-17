@@ -199,6 +199,8 @@ final class NotchModel: ObservableObject {
             next.append(item)
         }
         cache = cache.filter { seen.contains($0.key) }
+        // "X bitti" is a short flash next to the notch; clearing it also shrinks the pill back.
+        if let done = lastDone, now.timeIntervalSince(done.since) >= 8 { lastDone = nil }
         next.sort { ($0.state, $0.index) < ($1.state, $1.index) }
         if next != items { items = next }
     }
@@ -399,7 +401,7 @@ struct NotchCollapsedView: View {
                 NotchStateIcon(state: .working)
                 Spacer()
                 Text("\(w)").foregroundStyle(NotchPalette.working)
-            } else if let done = model.lastDone, Date().timeIntervalSince(done.since) < 8 {
+            } else if let done = model.lastDone {
                 NotchStateIcon(state: .done)
                 Spacer()
                 Text("\(done.project) bitti").foregroundStyle(NotchPalette.done).lineLimit(1)
@@ -477,6 +479,9 @@ final class NotchController {
         model.$expanded.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.layout() }
         }.store(in: &observers)
+        model.$lastDone.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.layout() }
+        }.store(in: &observers)
         model.$items.sink { [weak self] _ in
             DispatchQueue.main.async { self?.layout() }
         }.store(in: &observers)
@@ -518,8 +523,9 @@ final class NotchController {
     private func layout() {
         let size: CGSize
         if model.expanded {
-            host.frame.size = CGSize(width: 660, height: 2000)
-            size = CGSize(width: 660, height: min(host.fittingSize.height, geometry.screen.frame.height * 0.85))
+            // `host` has sizingOptions = [] (so it never fights the panel frame), which makes its fittingSize 0; measure a copy.
+            let height = NSHostingView(rootView: host.rootView).fittingSize.height
+            size = CGSize(width: 660, height: min(max(height, geometry.notch.height + 60), geometry.screen.frame.height * 0.85))
         } else {
             size = CGSize(width: collapsedWidth, height: geometry.notch.height)
             host.rootView = NotchRootView(
@@ -538,7 +544,8 @@ final class NotchController {
             if !panel.frame.insetBy(dx: -10, dy: -10).contains(point) && Date() > holdUntil {
                 model.expanded = false
             }
-        } else if panel.frame.contains(point) {
+        } else if panel.frame.insetBy(dx: -4, dy: -4).contains(point) {
+            // The cursor's top row sits on the screen edge, which `contains` alone treats as outside.
             model.expanded = true
         }
     }

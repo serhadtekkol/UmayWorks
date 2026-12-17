@@ -1207,6 +1207,12 @@ enum SelfTest {
         let settings = (try? JSONSerialization.jsonObject(with: Data(TaskStatusHooks.settingsJSON.utf8))) as? [String: Any]
         let hooks = settings?["hooks"] as? [String: Any]
         expect(Set(hooks?.keys.map { $0 } ?? []) == ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"], "hook settings JSON valid")
+        // Regression: the panel height comes from this measurement; 0 made the notch vanish on hover.
+        MainActor.assumeIsolated {
+            let view = NotchExpandedView(items: sampleNotchItems, quotas: sampleNotchQuotas, topInset: 32, onSelect: { _ in })
+            let height = NSHostingView(rootView: view).fittingSize.height
+            expect(height > 300, "expanded notch measures a real height (got \(height))")
+        }
     }
 
     private static func testNewestFileDate() {
