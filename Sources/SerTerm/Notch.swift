@@ -75,10 +75,15 @@ enum TaskStatusHooks {
         switch tool {
         case "Edit", "Write", "MultiEdit", "NotebookEdit": return "Düzenliyor: " + (file ?? "dosya")
         case "Read": return "Okuyor: " + (file ?? "dosya")
-        case "Bash": return "Komut: " + oneLine(input["command"] as? String ?? "")
+        // Claude sends a short human description with most commands; show that, not the raw command.
+        case "Bash":
+            if let description = input["description"] as? String, !description.isEmpty { return oneLine(description) }
+            return "Komut: " + oneLine(input["command"] as? String ?? "")
         case "Grep", "Glob": return "Arıyor: " + oneLine(input["pattern"] as? String ?? "")
         case "WebFetch", "WebSearch": return "Web'de arıyor"
-        case "Task", "Agent": return "Alt görev çalıştırıyor"
+        case "Task", "Agent":
+            if let description = input["description"] as? String, !description.isEmpty { return "Alt görev: " + oneLine(description) }
+            return "Alt görev çalıştırıyor"
         default: return tool.isEmpty ? "Çalışıyor" : "Araç: " + tool
         }
     }

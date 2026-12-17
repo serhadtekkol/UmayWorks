@@ -1187,6 +1187,7 @@ enum SelfTest {
         testNotchHookParsing()
         testNotchBridgeEncoding()
         testNotchURLParsing()
+        testNotchActivityDescription()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -1244,6 +1245,14 @@ enum SelfTest {
         let noFlash = NotchBridge.content(items: [], flash: nil, quotas: [])
         let empty = (try? NotchBridge.encode(noFlash, pid: 1, now: now)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         expect(empty?["flash"] == nil && (empty?["items"] as? [Any])?.isEmpty == true, "notch.json without flash")
+    }
+
+    private static func testNotchActivityDescription() {
+        expect(TaskStatusHooks.activity(tool: "Bash", input: ["command": "xcodebuild test -scheme x", "description": "Testleri çalıştırıyor"]) == "Testleri çalıştırıyor",
+               "Bash shows Claude's description instead of the command")
+        expect(TaskStatusHooks.activity(tool: "Bash", input: ["command": "ls -la"]) == "Komut: ls -la", "Bash without a description falls back to the command")
+        expect(TaskStatusHooks.activity(tool: "Bash", input: ["command": "ls", "description": ""]) == "Komut: ls", "an empty description falls back too")
+        expect(TaskStatusHooks.activity(tool: "Agent", input: ["description": "Kodu incele"]) == "Alt görev: Kodu incele", "Agent shows its description")
     }
 
     private static func testNotchURLParsing() {
