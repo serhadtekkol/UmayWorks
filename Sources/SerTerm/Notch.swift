@@ -119,6 +119,11 @@ struct NotchTaskItem: Identifiable, Equatable {
     let since: Date
 }
 
+struct NotchFlash: Equatable {
+    let item: NotchTaskItem
+    let text: String
+}
+
 struct NotchQuota: Identifiable, Equatable {
     let id: String
     let title: String
@@ -129,7 +134,9 @@ struct NotchQuota: Identifiable, Equatable {
 final class NotchModel: ObservableObject {
     @Published private(set) var items: [NotchTaskItem] = []
     @Published var expanded = false
-    @Published private(set) var lastDone: NotchTaskItem?
+    /// A start/finish announcement shown beside the notch for 5 s, then the pill narrows again.
+    @Published private(set) var flash: NotchFlash?
+    private var flashUntil = Date.distantPast
     var onQuestion: ((NotchTaskItem) -> Void)?
 
     private struct Cache {
@@ -154,6 +161,12 @@ final class NotchModel: ObservableObject {
 
     var counts: [TaskState: Int] { Dictionary(grouping: items, by: \.state).mapValues(\.count) }
 
+    /// Width of each side of the collapsed pill next to the notch: wide while announcing, narrow while busy.
+    var collapsedSide: CGFloat {
+        if flash != nil { return 170 }
+        return items.contains { $0.state == .question || $0.state == .working } ? 44 : 0
+    }
+
     func refresh() {
         guard let tabs = tabStore?.tabs else { return }
         let now = Date()
@@ -163,12 +176,18 @@ final class NotchModel: ObservableObject {
             guard let tool = tab.activeCLITool else { continue }
             seen.insert(tab.id)
             var entry = cache[tab.id] ?? Cache()
+            var announcement: String?
             let path = TaskStatusHooks.statusFile(for: tab.id)
             let mtime = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
             if let mtime, mtime != entry.mtime, let data = FileManager.default.contents(atPath: path) {
                 entry.mtime = mtime
                 if let status = TaskStatusHooks.parse(data) {
-                    if status.state != entry.hook?.state { entry.since = mtime }
+                    if status.state != entry.hook?.state {
+                        entry.since = mtime
+                        // Only hook events announce; output-activity guesses flip too often.
+                        if status.state == .working { announcement = "başladı" }
+                        if status.state == .done && entry.hook?.state == .working { announcement = "bitti" }
+                    }
                     entry.hook = HookStatus(state: status.state, detail: status.detail, model: status.model ?? entry.hook?.model)
                 }
             }
@@ -193,14 +212,16 @@ final class NotchModel: ObservableObject {
                 model: entry.hook?.model, state: state, detail: detail, since: since
             )
             if state == .question && entry.lastState != .question { onQuestion?(item) }
-            if state == .done && entry.lastState == .working { lastDone = item }
+            if let announcement {
+                flash = NotchFlash(item: item, text: announcement)
+                flashUntil = now.addingTimeInterval(5)
+            }
             entry.lastState = state
             cache[tab.id] = entry
             next.append(item)
         }
         cache = cache.filter { seen.contains($0.key) }
-        // "X bitti" is a short flash next to the notch; clearing it also shrinks the pill back.
-        if let done = lastDone, now.timeIntervalSince(done.since) >= 8 { lastDone = nil }
+        if flash != nil && now > flashUntil { flash = nil }
         next.sort { ($0.state, $0.index) < ($1.state, $1.index) }
         if next != items { items = next }
     }
@@ -388,30 +409,44 @@ struct NotchExpandedView: View {
 /// The black pill that sits on (or replaces) the notch while collapsed.
 struct NotchCollapsedView: View {
     @ObservedObject var model: NotchModel
-    let size: CGSize
 
     var body: some View {
         let counts = model.counts
-        HStack {
-            if let q = counts[.question], q > 0 {
-                NotchStateIcon(state: .question)
-                Spacer()
-                Text("\(q) soru").foregroundStyle(NotchPalette.question)
-            } else if let w = counts[.working], w > 0 {
-                NotchStateIcon(state: .working)
-                Spacer()
-                Text("\(w)").foregroundStyle(NotchPalette.working)
-            } else if let done = model.lastDone {
-                NotchStateIcon(state: .done)
-                Spacer()
-                Text("\(done.project) bitti").foregroundStyle(NotchPalette.done).lineLimit(1)
+        let side = model.collapsedSide
+        HStack(spacing: 0) {
+            if side > 0 {
+                HStack(spacing: 7) {
+                    if let flash = model.flash {
+                        NotchStateIcon(state: flash.item.state)
+                        Text(flash.item.project).foregroundStyle(.white).lineLimit(1)
+                    } else if (counts[.question] ?? 0) > 0 {
+                        NotchStateIcon(state: .question)
+                    } else {
+                        NotchStateIcon(state: .working)
+                    }
+                }
+                .frame(width: side - 14, alignment: .leading)
+                Spacer(minLength: 0)
+                Group {
+                    if let flash = model.flash {
+                        Text(flash.text).foregroundStyle(flash.text == "bitti" ? NotchPalette.done : NotchPalette.working)
+                    } else if let q = counts[.question], q > 0 {
+                        Text("\(q)").foregroundStyle(NotchPalette.question)
+                    } else {
+                        Text("\(counts[.working] ?? 0)").foregroundStyle(NotchPalette.working)
+                    }
+                }
+                .lineLimit(1)
+                .frame(width: side - 14, alignment: .trailing)
             }
         }
         .font(.system(size: 12, weight: .semibold))
         .monospacedDigit()
         .padding(.horizontal, 14)
-        .frame(width: size.width, height: size.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14).fill(.black))
+        .clipped()
+        .animation(.easeInOut(duration: 0.3), value: model.flash)
     }
 }
 
@@ -419,7 +454,6 @@ struct NotchRootView: View {
     @ObservedObject var model: NotchModel
     @ObservedObject var usage: UsageViewModel
     @AppStorage(AIToolSettings.key) private var disabledTools = ""
-    let collapsedSize: CGSize
     let topInset: CGFloat
     let onSelect: (UUID) -> Void
 
@@ -427,7 +461,7 @@ struct NotchRootView: View {
         if model.expanded {
             NotchExpandedView(items: model.items, quotas: quotas, topInset: topInset, onSelect: onSelect)
         } else {
-            NotchCollapsedView(model: model, size: collapsedSize)
+            NotchCollapsedView(model: model)
         }
     }
 
@@ -466,7 +500,7 @@ final class NotchController {
         weak var weakModel = model
         host = NSHostingView(rootView: NotchRootView(
             model: model, usage: usage,
-            collapsedSize: geometry.notch, topInset: geometry.notch.height,
+            topInset: geometry.notch.height,
             onSelect: { id in
                 weakModel?.expanded = false
                 onSelect(id)
@@ -479,7 +513,7 @@ final class NotchController {
         model.$expanded.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.layout() }
         }.store(in: &observers)
-        model.$lastDone.sink { [weak self] _ in
+        model.$flash.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.layout() }
         }.store(in: &observers)
         model.$items.sink { [weak self] _ in
@@ -510,15 +544,12 @@ final class NotchController {
         geometry = Self.measure()
         host.rootView = NotchRootView(
             model: model, usage: host.rootView.usage,
-            collapsedSize: geometry.notch, topInset: geometry.notch.height, onSelect: host.rootView.onSelect
+            topInset: geometry.notch.height, onSelect: host.rootView.onSelect
         )
         layout()
     }
 
-    private var collapsedWidth: CGFloat {
-        let busy = model.items.contains { $0.state == .question || $0.state == .working }
-        return geometry.notch.width + (busy || model.lastDone != nil ? 150 : 0)
-    }
+    private var collapsedWidth: CGFloat { geometry.notch.width + 2 * model.collapsedSide }
 
     private func layout() {
         let size: CGSize
@@ -528,13 +559,20 @@ final class NotchController {
             size = CGSize(width: 660, height: min(max(height, geometry.notch.height + 60), geometry.screen.frame.height * 0.85))
         } else {
             size = CGSize(width: collapsedWidth, height: geometry.notch.height)
-            host.rootView = NotchRootView(
-                model: model, usage: host.rootView.usage,
-                collapsedSize: size, topInset: geometry.notch.height, onSelect: host.rootView.onSelect
-            )
         }
         let frame = geometry.screen.frame
-        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        let target = NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height, width: size.width, height: size.height)
+        guard target != panel.frame else { panel.ignoresMouseEvents = !model.expanded; return }
+        if model.expanded || panel.frame.height != target.height {
+            panel.setFrame(target, display: true)
+        } else {
+            // Collapsed pill widening/narrowing slides out of the notch instead of jumping.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.3
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(target, display: true)
+            }
+        }
         panel.ignoresMouseEvents = !model.expanded
     }
 
