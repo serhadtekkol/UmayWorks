@@ -354,7 +354,7 @@ struct UsagePanelView: View {
         let tooltip: String
     }
 
-    /// Percent-left gauges for the notch panel; empty when the provider has no percent data.
+    /// Percent-left gauges published to umbar via notch.json; empty when the provider has no percent data.
     static func quotaGauges(_ provider: UsageProvider, in snapshot: UsageSnapshot) -> [QuotaGauge] {
         let items: [UsageGaugeItem]
         switch provider {
