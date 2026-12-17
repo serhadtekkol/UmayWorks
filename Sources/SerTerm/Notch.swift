@@ -135,6 +135,8 @@ final class NotchModel: ObservableObject {
     @Published private(set) var items: [NotchTaskItem] = []
     @Published var expanded = false
     @Published var expandedHeight: CGFloat = 300
+    /// Pointer is on the closed notch: it swells slightly before opening.
+    @Published var hovering = false
     /// A start/finish announcement shown beside the notch for 5 s, then the pill narrows again.
     @Published private(set) var flash: NotchFlash?
     private var flashUntil = Date.distantPast
@@ -267,6 +269,8 @@ struct NotchStateIcon: View {
 }
 
 struct NotchExpandedView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var rowsShown = false
     let items: [NotchTaskItem]
     let quotas: [NotchQuota]
     let topInset: CGFloat
@@ -300,10 +304,16 @@ struct NotchExpandedView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 5) {
-                        ForEach(items) { row($0) }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            row(item)
+                                .opacity(rowsShown ? 1 : 0)
+                                .offset(y: rowsShown ? 0 : -8)
+                                .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85).delay(0.05 + 0.04 * Double(index)), value: rowsShown)
+                        }
                     }
                 }
                 .frame(maxHeight: min(CGFloat(items.count) * 57, 460))
+                .onAppear { rowsShown = true }
             }
 
             if !quotas.isEmpty {
@@ -449,7 +459,6 @@ struct NotchCollapsedView: View {
         .monospacedDigit()
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14).fill(.black))
         .clipped()
         .animation(.easeInOut(duration: 0.3), value: model.flash)
     }
@@ -464,31 +473,46 @@ struct NotchRootView: View {
 
     static let expandedWidth: CGFloat = 660
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Ear radius (the concave flare into the menu bar) and bottom corner radius for a state.
+    static func radii(expanded: Bool) -> (top: CGFloat, bottom: CGFloat) { expanded ? (14, 26) : (6, 12) }
+
+    /// Size of the black body, ears excluded.
+    static func bodySize(model: NotchModel, notch: CGSize) -> CGSize {
+        if model.expanded { return CGSize(width: expandedWidth, height: model.expandedHeight) }
+        let swell: CGFloat = model.hovering ? 1 : 0
+        return CGSize(width: notch.width + 2 * model.collapsedSide + 14 * swell, height: notch.height + 4 * swell)
+    }
+
     var body: some View {
         let expanded = model.expanded
-        let width = expanded ? Self.expandedWidth : notch.width + 2 * model.collapsedSide
-        let height = expanded ? model.expandedHeight : notch.height
-        let radius: CGFloat = expanded ? 26 : 14
-        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
-        // One black shape grows out of the notch (Dynamic Island style); the content fades in inside it.
+        let size = Self.bodySize(model: model, notch: notch)
+        let radii = Self.radii(expanded: expanded)
+        let shape = NotchShape(topRadius: radii.top, bottomRadius: radii.bottom)
+        // One black shape grows out of the notch; the content blurs/scales in inside it.
         ZStack(alignment: .top) {
             if expanded {
                 NotchExpandedView(items: model.items, quotas: Self.quotas(usage: usage, disabled: disabledTools),
                                   topInset: notch.height, onSelect: onSelect)
-                    .transition(.opacity.combined(with: .offset(y: -10)))
+                    .transition(reduceMotion ? .opacity : .modifier(active: BlurScale(hidden: true), identity: BlurScale(hidden: false)))
             } else {
                 NotchCollapsedView(model: model)
-                    .frame(width: width, height: height)
+                    .frame(width: size.width, height: size.height)
                     .transition(.opacity)
             }
         }
-        .frame(width: width, height: height, alignment: .top)
-        .background(Color.black)
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .padding(.horizontal, radii.top)
+        .background(shape.fill(Color.black))
         .clipShape(shape)
-        .shadow(color: .black.opacity(expanded ? 0.35 : 0), radius: 16, y: 8)
+        .shadow(color: .black.opacity(expanded ? 0.4 : 0), radius: 18, y: 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: expanded)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.collapsedSide)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2)
+                   : expanded ? .spring(response: 0.42, dampingFraction: 0.78) : .spring(response: 0.36, dampingFraction: 1),
+                   value: expanded)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.6), value: model.hovering)
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: model.collapsedSide)
         .animation(.easeInOut(duration: 0.25), value: model.expandedHeight)
     }
 
@@ -498,6 +522,44 @@ struct NotchRootView: View {
             let gauges = UsagePanelView.quotaGauges(provider, in: usage.snapshot)
             return gauges.isEmpty ? nil : NotchQuota(id: provider.displayName, title: provider.displayName, gauges: gauges)
         }
+    }
+}
+
+/// Content entering the open notch: starts blurred, slightly small and transparent.
+private struct BlurScale: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: hidden ? 10 : 0)
+            .scaleEffect(hidden ? 0.92 : 1, anchor: .top)
+            .opacity(hidden ? 0 : 1)
+    }
+}
+
+/// Notch outline: concave top "ears" that melt into the menu bar, then rounded bottom corners.
+/// Both radii animate, so opening also reshapes the corners.
+struct NotchShape: Shape {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set { topRadius = newValue.first; bottomRadius = newValue.second }
+    }
+
+    func path(in r: CGRect) -> Path {
+        let t = topRadius, b = min(bottomRadius, (r.height - t) / 2, (r.width - 2 * t) / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.minX + t, y: r.minY + t), control: CGPoint(x: r.minX + t, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX + t, y: r.maxY - b))
+        p.addQuadCurve(to: CGPoint(x: r.minX + t + b, y: r.maxY), control: CGPoint(x: r.minX + t, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - t - b, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - t, y: r.maxY - b), control: CGPoint(x: r.maxX - t, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - t, y: r.minY + t))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - t, y: r.minY))
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -515,7 +577,7 @@ final class NotchController {
     private var holdUntil = Date.distantPast
     private var observers: [AnyCancellable] = []
     private var geometry: (screen: NSScreen, notch: CGSize)
-    private static let windowWidth: CGFloat = NotchRootView.expandedWidth + 40
+    private static let windowWidth: CGFloat = NotchRootView.expandedWidth + 80
     private static let shadowRoom: CGFloat = 30
 
     init(model: NotchModel, usage: UsageViewModel, onSelect: @escaping (UUID) -> Void) {
@@ -594,26 +656,46 @@ final class NotchController {
     private func expand() {
         guard !model.expanded else { return }
         prepareExpanded()
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         model.expanded = true
     }
 
     /// The black shape's current rectangle on screen (the window around it is click-through padding).
     private var visibleRect: NSRect {
         let frame = geometry.screen.frame
-        let width = model.expanded ? NotchRootView.expandedWidth : geometry.notch.width + 2 * model.collapsedSide
-        let height = model.expanded ? model.expandedHeight : geometry.notch.height
-        return NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
+        let body = NotchRootView.bodySize(model: model, notch: geometry.notch)
+        let width = body.width + 2 * NotchRootView.radii(expanded: model.expanded).top
+        return NSRect(x: frame.midX - width / 2, y: frame.maxY - body.height, width: width, height: body.height)
     }
+
+    private var hoverStart: Date?
+    private var leftAt: Date?
 
     private func trackMouse() {
         let point = NSEvent.mouseLocation
+        let now = Date()
         if model.expanded {
-            if !visibleRect.insetBy(dx: -10, dy: -10).contains(point) && Date() > holdUntil {
-                model.expanded = false
+            if visibleRect.insetBy(dx: -10, dy: -10).contains(point) {
+                leftAt = nil
+            } else {
+                // A short grace period so brushing past the edge doesn't snap it shut.
+                leftAt = leftAt ?? now
+                if now.timeIntervalSince(leftAt!) > 0.3 && now > holdUntil {
+                    model.expanded = false
+                    model.hovering = false
+                    leftAt = nil
+                }
             }
         } else if visibleRect.insetBy(dx: -4, dy: -4).contains(point) {
             // The cursor's top row sits on the screen edge, which `contains` alone treats as outside.
-            expand()
+            if !model.hovering {
+                model.hovering = true
+                hoverStart = now
+            } else if now.timeIntervalSince(hoverStart ?? now) >= 0.15 {
+                expand()
+            }
+        } else if model.hovering {
+            model.hovering = false
         }
     }
 
