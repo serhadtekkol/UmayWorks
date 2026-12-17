@@ -156,9 +156,12 @@ final class NotchModel: ObservableObject {
         self.tabStore = tabStore
         // Not wiped at launch: a second UmayWorks copy may be using it. Files are per-tab UUID, so stale ones are inert.
         try? FileManager.default.createDirectory(at: TaskStatusHooks.directory, withIntermediateDirectories: true)
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        // .common: keeps refreshing (and the notch.json heartbeat) while a menu is open or a window resizes.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func refresh() {
