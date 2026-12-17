@@ -200,6 +200,11 @@ final class NotchModel: ObservableObject {
                 if hook.state == .working && quiet > 15 { hook = HookStatus(state: .idle, detail: "Bekliyor", model: hook.model) }
                 state = hook.state
                 detail = hook.detail
+            } else if tool == .claude {
+                // Claude without a hook event yet (just reopened, or typed by hand): output activity
+                // showed a spinner on an idle session, so only hooks may say "working".
+                state = .idle
+                detail = "Bekliyor"
             } else {
                 // No hooks (Antigravity, or claude typed by hand): output activity is all we know.
                 let working = quiet < 3
