@@ -20,22 +20,19 @@ enum SerTermEntry {
                 for p in paths { git[p] = GitStatusReader.read(path: p) }
                 let dark = CommandLine.arguments.contains("--dark")
                 let settingsShot = CommandLine.arguments.contains("--settings")
-                let notchShot = CommandLine.arguments.contains("--notch")
                 let view = Group {
-                    if notchShot {
-                        NotchExpandedView(items: SelfTest.sampleNotchItems, quotas: SelfTest.sampleNotchQuotas, topInset: 32, onSelect: { _ in })
-                    } else if settingsShot {
+                    if settingsShot {
                         SettingsView(settings: SettingsStore())
                     } else {
                         DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git)
                     }
                 }
-                    .frame(width: notchShot ? 700 : settingsShot ? 520 : 1100, height: notchShot ? 620 : settingsShot ? 820 : 900)
+                    .frame(width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
                     .background(dark ? Color(white: 0.11) : Color.white)
                     .environment(\.colorScheme, dark ? .dark : .light)
                 _ = NSApplication.shared
                 let host = NSHostingView(rootView: view)
-                host.frame = NSRect(x: 0, y: 0, width: notchShot ? 700 : settingsShot ? 520 : 1100, height: notchShot ? 620 : settingsShot ? 820 : 900)
+                host.frame = NSRect(x: 0, y: 0, width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
                 let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = host
                 host.layoutSubtreeIfNeeded()
@@ -78,7 +75,7 @@ struct SerTermApp: App {
         _tabStore = StateObject(wrappedValue: store)
         AppDelegate.sharedSettings = settingsStore
         AppDelegate.sharedTabStore = store
-        // One instance for the sidebar and the notch, so quotas are polled once.
+        // One instance for the sidebar and the notch bridge, so quotas are polled once.
         let usage = UsageViewModel()
         _usageViewModel = StateObject(wrappedValue: usage)
         AppDelegate.sharedUsage = usage
@@ -191,9 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var sharedSettings: SettingsStore?
     static weak var sharedUsage: UsageViewModel?
     private var keyMonitor: Any?
-    private var notch: NotchController?
+    private var notchBridge: NotchBridge?
 
-    /// Notch row click: bring the main window forward with that tab selected.
+    /// Brings the main window forward with that tab selected; an unknown id only activates the app.
     static func focusTab(_ id: UUID) {
         guard let store = sharedTabStore else { return }
         store.selectTab(id: id)
@@ -211,7 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Updater.checkAtLaunch()
         if let usage = Self.sharedUsage {
-            notch = NotchController(model: NotchModel(tabStore: Self.sharedTabStore), usage: usage, onSelect: { Self.focusTab($0) })
+            // The notch itself is drawn by umbar; UmayWorks only publishes the status file.
+            notchBridge = NotchBridge(model: NotchModel(tabStore: Self.sharedTabStore), usage: usage)
         }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -275,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.keyMonitor = nil
         }
         AppDelegate.sharedTabStore?.terminateAll()
+        notchBridge?.remove()
     }
 }
 
@@ -1126,7 +1125,7 @@ private struct WindowDragArea: NSViewRepresentable {
 // MARK: - Self-Test Runner (`SerTerm --self-test`)
 
 enum SelfTest {
-    // Sample rows for `--render-dashboard <png> --notch`.
+    // Sample rows for the notch.json encoding check.
     static var sampleNotchItems: [NotchTaskItem] {
         let now = Date()
         func item(_ i: Int, _ p: String, _ t: String, _ m: String?, _ s: TaskState, _ d: String, _ min: Double) -> NotchTaskItem {
@@ -1175,6 +1174,7 @@ enum SelfTest {
         testAntigravityHistoryDetection()
         testNewestFileDate()
         testNotchHookParsing()
+        testNotchBridgeEncoding()
         testProcessCLIDetection()
         testThemesAndFontClamping()
         testToolLogoLoader()
@@ -1207,12 +1207,31 @@ enum SelfTest {
         let settings = (try? JSONSerialization.jsonObject(with: Data(TaskStatusHooks.settingsJSON.utf8))) as? [String: Any]
         let hooks = settings?["hooks"] as? [String: Any]
         expect(Set(hooks?.keys.map { $0 } ?? []) == ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"], "hook settings JSON valid")
-        // Regression: the panel height comes from this measurement; 0 made the notch vanish on hover.
-        MainActor.assumeIsolated {
-            let view = NotchExpandedView(items: sampleNotchItems, quotas: sampleNotchQuotas, topInset: 32, onSelect: { _ in })
-            let height = NSHostingView(rootView: view).fittingSize.height
-            expect(height > 300, "expanded notch measures a real height (got \(height))")
+    }
+
+    private static func testNotchBridgeEncoding() {
+        let samples = sampleNotchItems  // computed: fresh UUIDs on every access
+        let flash = NotchFlash(item: samples[1], text: "başladı")
+        let content = NotchBridge.content(items: samples, flash: flash, quotas: sampleNotchQuotas)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        guard let data = try? NotchBridge.encode(content, pid: 42, now: now),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            expect(false, "notch.json encodes to a JSON object")
+            return
         }
+        expect(json["version"] as? Int == 1 && json["pid"] as? Int == 42, "notch.json version and pid")
+        expect(json["updatedAt"] as? String == "2027-01-15T08:00:00Z", "notch.json updatedAt is ISO-8601 UTC: \(json["updatedAt"] ?? "nil")")
+        let items = json["items"] as? [[String: Any]] ?? []
+        expect(items.compactMap { $0["state"] as? String } == ["question", "working", "working", "done", "idle"], "notch.json state strings")
+        expect(items.first?["id"] as? String == samples[0].id.uuidString, "notch.json item id is the tab UUID")
+        expect(items.count == 5 && items[2]["model"] == nil && items[1]["model"] as? String == "Opus 5.5", "notch.json nil model omitted")
+        let flashJSON = json["flash"] as? [String: Any]
+        expect(flashJSON?["id"] as? String == samples[1].id.uuidString && flashJSON?["text"] as? String == "başladı", "notch.json flash")
+        let remaining = (json["quotas"] as? [[String: Any]] ?? []).flatMap { $0["gauges"] as? [[String: Any]] ?? [] }.compactMap { $0["remaining"] as? Double }
+        expect(remaining == [0.82, 0.92, 1, 0.2, 1, 1], "notch.json remaining is a 0…1 share: \(remaining)")
+        let noFlash = NotchBridge.content(items: [], flash: nil, quotas: [])
+        let empty = (try? NotchBridge.encode(noFlash, pid: 1, now: now)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        expect(empty?["flash"] == nil && (empty?["items"] as? [Any])?.isEmpty == true, "notch.json without flash")
     }
 
     private static func testNewestFileDate() {
