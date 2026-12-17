@@ -134,6 +134,7 @@ struct NotchQuota: Identifiable, Equatable {
 final class NotchModel: ObservableObject {
     @Published private(set) var items: [NotchTaskItem] = []
     @Published var expanded = false
+    @Published var expandedHeight: CGFloat = 300
     /// A start/finish announcement shown beside the notch for 5 s, then the pill narrows again.
     @Published private(set) var flash: NotchFlash?
     private var flashUntil = Date.distantPast
@@ -321,7 +322,6 @@ struct NotchExpandedView: View {
         .padding(.bottom, 14)
         .frame(width: 660)
         .foregroundStyle(Color(white: 0.95))
-        .background(UnevenRoundedRectangle(bottomLeadingRadius: 26, bottomTrailingRadius: 26).fill(.black))
         .environment(\.colorScheme, .dark)
     }
 
@@ -459,20 +459,42 @@ struct NotchRootView: View {
     @ObservedObject var model: NotchModel
     @ObservedObject var usage: UsageViewModel
     @AppStorage(AIToolSettings.key) private var disabledTools = ""
-    let topInset: CGFloat
+    let notch: CGSize
     let onSelect: (UUID) -> Void
 
+    static let expandedWidth: CGFloat = 660
+
     var body: some View {
-        if model.expanded {
-            NotchExpandedView(items: model.items, quotas: quotas, topInset: topInset, onSelect: onSelect)
-        } else {
-            NotchCollapsedView(model: model)
+        let expanded = model.expanded
+        let width = expanded ? Self.expandedWidth : notch.width + 2 * model.collapsedSide
+        let height = expanded ? model.expandedHeight : notch.height
+        let radius: CGFloat = expanded ? 26 : 14
+        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
+        // One black shape grows out of the notch (Dynamic Island style); the content fades in inside it.
+        ZStack(alignment: .top) {
+            if expanded {
+                NotchExpandedView(items: model.items, quotas: Self.quotas(usage: usage, disabled: disabledTools),
+                                  topInset: notch.height, onSelect: onSelect)
+                    .transition(.opacity.combined(with: .offset(y: -10)))
+            } else {
+                NotchCollapsedView(model: model)
+                    .frame(width: width, height: height)
+                    .transition(.opacity)
+            }
         }
+        .frame(width: width, height: height, alignment: .top)
+        .background(Color.black)
+        .clipShape(shape)
+        .shadow(color: .black.opacity(expanded ? 0.35 : 0), radius: 16, y: 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: expanded)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.collapsedSide)
+        .animation(.easeInOut(duration: 0.25), value: model.expandedHeight)
     }
 
-    private var quotas: [NotchQuota] {
+    static func quotas(usage: UsageViewModel, disabled: String) -> [NotchQuota] {
         UsageProvider.allCases.compactMap { provider in
-            guard AIToolSettings.isEnabled(provider.cliTool, disabled: disabledTools) else { return nil }
+            guard AIToolSettings.isEnabled(provider.cliTool, disabled: disabled) else { return nil }
             let gauges = UsagePanelView.quotaGauges(provider, in: usage.snapshot)
             return gauges.isEmpty ? nil : NotchQuota(id: provider.displayName, title: provider.displayName, gauges: gauges)
         }
@@ -481,19 +503,24 @@ struct NotchRootView: View {
 
 // MARK: - Panel
 
-/// Borderless panel pinned to the top centre of the notched screen (or the main screen).
+/// Transparent panel pinned to the top centre of the notched screen (or the main screen). It stays large
+/// and click-through; SwiftUI animates the black shape inside it, so opening never "jumps".
 @MainActor
 final class NotchController {
     private let panel: NSPanel
     private let host: NSHostingView<NotchRootView>
     private let model: NotchModel
+    private let usage: UsageViewModel
     private var mouseTimer: Timer?
     private var holdUntil = Date.distantPast
     private var observers: [AnyCancellable] = []
     private var geometry: (screen: NSScreen, notch: CGSize)
+    private static let windowWidth: CGFloat = NotchRootView.expandedWidth + 40
+    private static let shadowRoom: CGFloat = 30
 
     init(model: NotchModel, usage: UsageViewModel, onSelect: @escaping (UUID) -> Void) {
         self.model = model
+        self.usage = usage
         geometry = Self.measure()
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -502,12 +529,12 @@ final class NotchController {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.isReleasedWhenClosed = false
-        weak var weakModel = model
+        panel.ignoresMouseEvents = true
+        let weakModel = WeakBox(model)
         host = NSHostingView(rootView: NotchRootView(
-            model: model, usage: usage,
-            topInset: geometry.notch.height,
+            model: model, usage: usage, notch: geometry.notch,
             onSelect: { id in
-                weakModel?.expanded = false
+                weakModel.value?.expanded = false
                 onSelect(id)
             }
         ))
@@ -515,14 +542,11 @@ final class NotchController {
         panel.contentView = host
 
         model.onQuestion = { [weak self] item in self?.announce(item) }
-        model.$expanded.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.layout() }
-        }.store(in: &observers)
-        model.$flash.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.layout() }
+        model.$expanded.removeDuplicates().sink { [weak self] expanded in
+            self?.panel.ignoresMouseEvents = !expanded
         }.store(in: &observers)
         model.$items.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.layout() }
+            DispatchQueue.main.async { if self?.model.expanded == true { self?.prepareExpanded() } }
         }.store(in: &observers)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.screensChanged() }.store(in: &observers)
@@ -531,7 +555,7 @@ final class NotchController {
         mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.trackMouse() }
         }
-        layout()
+        placeWindow(height: geometry.notch.height + Self.shadowRoom)
         panel.orderFrontRegardless()
     }
 
@@ -547,49 +571,49 @@ final class NotchController {
 
     private func screensChanged() {
         geometry = Self.measure()
-        host.rootView = NotchRootView(
-            model: model, usage: host.rootView.usage,
-            topInset: geometry.notch.height, onSelect: host.rootView.onSelect
-        )
-        layout()
+        host.rootView = NotchRootView(model: model, usage: usage, notch: geometry.notch, onSelect: host.rootView.onSelect)
+        placeWindow(height: max(panel.frame.height, geometry.notch.height + Self.shadowRoom))
     }
 
-    private var collapsedWidth: CGFloat { geometry.notch.width + 2 * model.collapsedSide }
-
-    private func layout() {
-        let size: CGSize
-        if model.expanded {
-            // `host` has sizingOptions = [] (so it never fights the panel frame), which makes its fittingSize 0; measure a copy.
-            let height = NSHostingView(rootView: host.rootView).fittingSize.height
-            size = CGSize(width: 660, height: min(max(height, geometry.notch.height + 60), geometry.screen.frame.height * 0.85))
-        } else {
-            size = CGSize(width: collapsedWidth, height: geometry.notch.height)
-        }
+    private func placeWindow(height: CGFloat) {
         let frame = geometry.screen.frame
-        let target = NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height, width: size.width, height: size.height)
-        guard target != panel.frame else { panel.ignoresMouseEvents = !model.expanded; return }
-        if model.expanded || panel.frame.height != target.height {
-            panel.setFrame(target, display: true)
-        } else {
-            // Collapsed pill widening/narrowing slides out of the notch instead of jumping.
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.3
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                panel.animator().setFrame(target, display: true)
-            }
-        }
-        panel.ignoresMouseEvents = !model.expanded
+        let target = NSRect(x: frame.midX - Self.windowWidth / 2, y: frame.maxY - height, width: Self.windowWidth, height: height)
+        if target != panel.frame { panel.setFrame(target, display: true) }
+    }
+
+    /// Measures the open panel and makes the (transparent) window tall enough before the shape grows.
+    private func prepareExpanded() {
+        let view = NotchExpandedView(items: model.items, quotas: NotchRootView.quotas(usage: usage, disabled: UserDefaults.standard.string(forKey: AIToolSettings.key) ?? ""),
+                                     topInset: geometry.notch.height, onSelect: { _ in })
+        let measured = NSHostingView(rootView: view).fittingSize.height
+        let height = min(max(measured, geometry.notch.height + 60), geometry.screen.frame.height * 0.85)
+        if abs(model.expandedHeight - height) > 0.5 { model.expandedHeight = height }
+        placeWindow(height: max(panel.frame.height, height + Self.shadowRoom))
+    }
+
+    private func expand() {
+        guard !model.expanded else { return }
+        prepareExpanded()
+        model.expanded = true
+    }
+
+    /// The black shape's current rectangle on screen (the window around it is click-through padding).
+    private var visibleRect: NSRect {
+        let frame = geometry.screen.frame
+        let width = model.expanded ? NotchRootView.expandedWidth : geometry.notch.width + 2 * model.collapsedSide
+        let height = model.expanded ? model.expandedHeight : geometry.notch.height
+        return NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
     }
 
     private func trackMouse() {
         let point = NSEvent.mouseLocation
         if model.expanded {
-            if !panel.frame.insetBy(dx: -10, dy: -10).contains(point) && Date() > holdUntil {
+            if !visibleRect.insetBy(dx: -10, dy: -10).contains(point) && Date() > holdUntil {
                 model.expanded = false
             }
-        } else if panel.frame.insetBy(dx: -4, dy: -4).contains(point) {
+        } else if visibleRect.insetBy(dx: -4, dy: -4).contains(point) {
             // The cursor's top row sits on the screen edge, which `contains` alone treats as outside.
-            model.expanded = true
+            expand()
         }
     }
 
@@ -598,6 +622,11 @@ final class NotchController {
         if NSApp.isActive, let store = AppDelegate.sharedTabStore, !store.showDashboard, store.selectedTabID == item.id { return }
         NSSound(named: "Glass")?.play()
         holdUntil = Date().addingTimeInterval(6)
-        model.expanded = true
+        expand()
     }
+}
+
+private final class WeakBox<T: AnyObject> {
+    weak var value: T?
+    init(_ value: T) { self.value = value }
 }
