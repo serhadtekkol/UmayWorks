@@ -383,7 +383,8 @@ final class TabStore: ObservableObject {
     ) -> TerminalTab {
         let spec = Launcher.commandLaunchSpec(
             binaryPath: binaryPath,
-            arguments: mode.arguments + (kind == .claude ? ["--settings", TaskStatusHooks.settingsJSON] : []),
+            arguments: mode.arguments + (kind == .claude ? ["--settings", TaskStatusHooks.settingsJSON] : [])
+                + (kind == .claude && RemoteControlSetting.isOn ? ["--remote-control", project.name] : []),
             directory: project.path
         )
         let cmdLabel = ([kind.binaryName ?? ""] + mode.arguments).joined(separator: " ")
@@ -400,6 +401,8 @@ final class TabStore: ObservableObject {
     func openRemoteTab(_ target: RemoteTarget) -> TerminalTab? {
         guard RemoteHostPolicy.isValidUser(target.user), RemoteHostPolicy.isAllowedHost(target.host),
               target.directory.hasPrefix("/"), RemoteHostPolicy.isPlainText(target.directory) else { return nil }
+        var target = target
+        target.remoteControl = RemoteControlSetting.isOn
         RemoteSSH.log.notice("session \(target.host, privacy: .public) start: \(target.mode.rawValue, privacy: .public)")
         return appendTab(
             projectName: target.name,

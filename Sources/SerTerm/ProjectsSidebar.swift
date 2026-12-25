@@ -1495,6 +1495,7 @@ private struct ToolLaunchPopover: View {
                     launch(mode: .newSession)
                 }
             }
+            if kind == .claude { RemoteControlToggle() }
         }
         .padding(12)
         .frame(width: 248)

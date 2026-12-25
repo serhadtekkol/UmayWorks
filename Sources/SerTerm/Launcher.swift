@@ -35,6 +35,13 @@ enum LaunchMode: Equatable, Sendable {
     }
 }
 
+/// "Telefondan izle": Claude sessions start with `--remote-control` and show up in the Claude
+/// mobile app and claude.ai/code. Needs a claude.ai plan login; API keys are not supported.
+enum RemoteControlSetting {
+    static let key = "serterm.claudeRemoteControl"
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
 struct ShellLaunchSpec: Equatable, Sendable {
     let executable: String
     let arguments: [String]

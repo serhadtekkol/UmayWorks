@@ -95,6 +95,8 @@ struct RemoteTarget: Equatable, Sendable {
     let host: String
     let directory: String
     let mode: Mode
+    /// Claude modes add `--remote-control` (RemoteControlSetting); set when the tab opens.
+    var remoteControl = false
 
     var name: String { (directory as NSString).lastPathComponent }
     var shortHost: String { host.hasSuffix(".local") ? String(host.dropLast(6)) : host }
@@ -125,16 +127,19 @@ enum RemoteSSH {
     static func sessionArguments(_ t: RemoteTarget) -> [String] {
         ["-t"] + strict + noForwarding
             + ["-o", "ControlMaster=auto", "-o", controlPath, "-o", "ControlPersist=10m", "-o", "ConnectTimeout=10",
-               "--", "\(t.user)@\(t.host)", remoteCommand(directory: t.directory, mode: t.mode)]
+               "--", "\(t.user)@\(t.host)", remoteCommand(directory: t.directory, mode: t.mode, remoteControl: t.remoteControl)]
     }
 
     /// The remote login shell (zsh, bash, fish or tcsh) parses this string, so the single-quoted body holds
     /// no `'`, `!` or `\`, and the folder travels as base64 (`[A-Za-z0-9+/=]` only).
-    static func remoteCommand(directory: String, mode: RemoteTarget.Mode) -> String {
+    static func remoteCommand(directory: String, mode: RemoteTarget.Mode, remoteControl: Bool = false) -> String {
         let b64 = Data(directory.utf8).base64EncodedString()
-        let run = mode.command.map { "exec /bin/zsh -lic \"\($0); exec /bin/zsh -l\"" } ?? "exec /bin/zsh -l"
+        let isClaude = mode == .claude || mode == .claudeContinue
+        // No session name: the folder name is untrusted text; Claude names it after the remote host.
+        let command = mode.command.map { isClaude && remoteControl ? $0 + " --remote-control" : $0 }
+        let run = command.map { "exec /bin/zsh -lic \"\($0); exec /bin/zsh -l\"" } ?? "exec /bin/zsh -l"
         // Over SSH the login Keychain is locked, so Claude cannot read its sign-in and asks to log in again.
-        let unlock = mode == .claude || mode == .claudeContinue ? keychainUnlock : ""
+        let unlock = isClaude ? keychainUnlock : ""
         return "/bin/sh -c 'd=$(printf %s \(b64) | /usr/bin/base64 -D) || exit 1; cd -- \"$d\" || exit 1; \(unlock)\(run)'"
     }
 
@@ -900,8 +905,29 @@ private struct RemoteProjectRow: View {
                 Button("Son konuşmaya devam et") { popoverFor = nil; onOpen(resume) }
                     .buttonStyle(.borderedProminent)
                 Button("Yeni oturum") { popoverFor = nil; onOpen(fresh) }
+                if tool == .claude { RemoteControlToggle() }
             }
             .padding(12)
         }
+    }
+}
+
+/// Shared "Telefondan izle" switch for the Claude launch popovers (local and remote).
+struct RemoteControlToggle: View {
+    @AppStorage(RemoteControlSetting.key) private var on = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle("Telefondan izle (Remote Control)", isOn: $on)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 11.5))
+            Text("Claude uygulaması ve claude.ai/code'da görünür; oradan yazabilirsiniz. claude.ai hesabı gerekir.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 4)
+        .help("Claude oturumları --remote-control ile başlar. Konuşma, Anthropic sunucularında da saklanır.")
     }
 }

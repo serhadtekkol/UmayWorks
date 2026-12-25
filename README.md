@@ -79,6 +79,7 @@
 - İlk kurulum için *Anahtarı kur*: gerekirse `ssh-keygen` ile anahtar oluşturur ve `ssh-copy-id` ile karşı Mac'e kopyalar. Sunucu anahtarını ve şifreyi sekmede siz onaylarsınız; UmayWorks şifre ya da anahtar saklamaz. Anahtarın parolası varsa macOS Anahtar Zinciri'ne kaydedilir (`ssh-add --apple-use-keychain`), proje listesi bu sayede parola sormadan çalışır. Sunucu anahtarı değişirse yeniden bağlanmaz, uyarı gösterir.
 - Diğer Mac'in buraya bağlanabilmesi için bu Mac'te Sistem Ayarları › Genel › Paylaşma › Uzaktan Giriş'i kendiniz açın; UmayWorks bu ayarı değiştirmez.
 - SSH oturumunda karşı Mac'in Anahtar Zinciri kilitli olduğundan Claude girişi okunamaz; uzak Claude başlatılmadan önce kilitliyse karşı Mac'in giriş şifresi bir kez sorulur (`security unlock-keychain`). Şifre UmayWorks'e gelmez, doğrudan karşı Mac'teki `security` komutuna girilir.
+- Claude başlatma penceresindeki **Telefondan izle (Remote Control)** anahtarı açıkken Claude oturumları (yerel ve uzak) `--remote-control` ile başlar; Claude iPhone uygulamasında ve claude.ai/code'da görünür, oradan yazılabilir. claude.ai aboneliği gerekir (API anahtarı desteklenmez); konuşma Anthropic sunucularında da saklanır.
 - Uzak Claude sekmeleri notch'ta görünmez ve sekme kapatılırken `/exit` gönderilmez.
 
 **Kullanım göstergeleri**

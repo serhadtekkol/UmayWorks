@@ -1518,6 +1518,10 @@ enum SelfTest {
             expect(!body.contains("!") && !body.contains("\\") && !body.contains("\n"), "remote body \(mode) safe for fish/tcsh")
             expect(body.contains(" \(b64) ") && body.contains(mode.command ?? "exec /bin/zsh -l"), "remote body \(mode) runs its tool")
             expect(body.contains("unlock-keychain") == (mode == .claude || mode == .claudeContinue), "remote body \(mode): keychain unlock only for Claude")
+            let rc = RemoteSSH.remoteCommand(directory: dir, mode: mode, remoteControl: true)
+            expect(rc.contains("--remote-control") == (mode == .claude || mode == .claudeContinue) && !rc.contains("!") && rc.filter { $0 == "'" }.count == 2,
+                   "remote body \(mode): --remote-control only for Claude, still safe")
+            expect(!body.contains("--remote-control"), "remote body \(mode): no --remote-control unless asked")
         }
         expect(b64.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }, "folder only as base64")
         let projects = [RemoteProject(path: "/Users/a/Çiçek App", lastUsed: .now), RemoteProject(path: "/Users/a/other", lastUsed: .now)]
