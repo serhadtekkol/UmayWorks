@@ -425,7 +425,12 @@ struct ProjectsSidebar: View {
     let onLaunchTerminal: (Project) -> Void
     let onLaunchTool: (Project, SessionKind, String, LaunchMode) -> Void
     let onReturnFocusToTerminal: () -> Void
+    var onOpenRemote: ((RemoteTarget) -> Void)? = nil
+    /// `host|folder` of open remote tabs, and of the selected tab.
+    var openRemoteKeys: Set<String> = []
+    var selectedRemoteKey: String? = nil
 
+    @AppStorage("serterm.sidebarHost") private var selectedHost = ""
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var listFocused: Bool
@@ -437,6 +442,33 @@ struct ProjectsSidebar: View {
             Divider()
                 .opacity(colorScheme == .dark ? 0.35 : 0.6)
 
+            if let onOpenRemote {
+                SidebarHostTabs(selection: $selectedHost, accentColor: accentColor)
+                Divider()
+                    .opacity(colorScheme == .dark ? 0.35 : 0.6)
+                if !selectedHost.isEmpty {
+                    SidebarRemoteProjects(host: selectedHost, openKeys: openRemoteKeys, selectedKey: selectedRemoteKey,
+                                          accentColor: accentColor, onOpen: onOpenRemote)
+                } else {
+                    localProjects
+                }
+            } else {
+                localProjects
+            }
+        }
+        .background(.ultraThinMaterial)
+        .onChange(of: searchFieldFocused) { _, focused in
+            isSearchFocused = focused
+        }
+        .onChange(of: isSearchFocused) { _, focused in
+            if searchFieldFocused != focused {
+                searchFieldFocused = focused
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localProjects: some View {
             headerSection
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
@@ -457,16 +489,6 @@ struct ProjectsSidebar: View {
                 .opacity(colorScheme == .dark ? 0.35 : 0.6)
 
             contentArea
-        }
-        .background(.ultraThinMaterial)
-        .onChange(of: searchFieldFocused) { _, focused in
-            isSearchFocused = focused
-        }
-        .onChange(of: isSearchFocused) { _, focused in
-            if searchFieldFocused != focused {
-                searchFieldFocused = focused
-            }
-        }
     }
 
     private var headerSection: some View {

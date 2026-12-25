@@ -20,7 +20,7 @@ enum RemoteHostPolicy {
         return h
     }
 
-    /// Allowed targets: names whose last label is `local`, private IPs (RFC 1918, link-local, ULA),
+    /// Allowed targets: names whose last label is `local`, private IPs (RFC 1918, link-local, ULA, Tailscale's 100.64/10),
     /// or hosts already in known_hosts. Anything starting with `-` or holding other characters is refused.
     static func isAllowedHost(_ host: String, isKnown: (String) -> Bool = knownHostsContains) -> Bool {
         guard !host.isEmpty, host.unicodeScalars.count <= 253, !host.hasPrefix("-"),
@@ -39,7 +39,9 @@ enum RemoteHostPolicy {
         var v4 = in_addr()
         if inet_pton(AF_INET, s, &v4) == 1 {
             let b = withUnsafeBytes(of: v4) { Array($0) }
+            // 100.64.0.0/10 (RFC 6598) is where Tailscale puts its peers; it is never routed on the internet.
             return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 100 && (64...127).contains(b[1]))
         }
         // A scope id (`fe80::1%en0`) is only meaningful on link-local addresses.
         let parts = s.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
@@ -152,6 +154,7 @@ enum RemoteSSH {
     /// Key setup: the user confirms the host key and types the password in the tab (TOFU happens only here).
     static let setupWrapper = """
     k="$HOME/.ssh/id_ed25519"
+    printf "Bağlanılacak hesap: %s\\nİstenen şifre, karşı Mac'teki bu kullanıcının şifresidir.\\n\\n" "$1"
     if [ ! -f "$k" ]; then
       /usr/bin/ssh-keygen -t ed25519 -f "$k" || exit 1
     fi
@@ -159,7 +162,7 @@ enum RemoteSSH {
     if [ $? -eq 0 ]; then
       printf "\\nAnahtar kuruldu. Artık listeden şifresiz bağlanabilirsiniz.\\n"
     else
-      printf "\\nAnahtar kurulamadı.\\n"
+      printf "\\nAnahtar kurulamadı. Şifre reddedildiyse kullanıcı adını kontrol edin: karşı Mac'teki kullanıcı adı gerekir.\\n"
     fi
     printf "Kapatmak için Enter. "
     read -r _
@@ -241,7 +244,7 @@ enum RemoteSSH {
             switch self {
             case .projects: return ""
             case .noProjects: return "Bu Mac'te Claude projesi yok"
-            case .needsSetup: return "Bağlantı kurulmadı / Anahtarı kur"
+            case .needsSetup: return "Bağlantı kurulmadı / Anahtarı kur (kullanıcı adı karşı Mac'teki ad mı?)"
             case .unreachable: return "Ulaşılamıyor (Mac açık mı? Sistem Ayarları › Gizlilik ve Güvenlik › Yerel Ağ'da UmayWorks izinli mi?)"
             case .hostKeyChanged: return "Sunucu anahtarı değişmiş"
             case .failed: return "Bağlantı hatası"
@@ -305,6 +308,20 @@ enum RemoteSSH {
         return result
     }
 
+    /// TCP connect to port 22 within 3 s; the host must already be allowed (RemoteHostPolicy).
+    static func isPortOpen(host: String) async -> Bool {
+        await Task.detached(priority: .utility) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+            p.arguments = ["-z", "-G", "3", "--", host, "22"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return false }
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }.value
+    }
+
     /// `launchctl print` exits 0 only while sshd is loaded, i.e. Remote Login is on.
     static func isRemoteLoginOn() async -> Bool {
         await Task.detached(priority: .utility) {
@@ -341,8 +358,13 @@ final class RemoteMacsModel: NSObject, ObservableObject, NetServiceBrowserDelega
     @Published private(set) var manual: [String] = UserDefaults.standard.stringArray(forKey: manualKey) ?? []
     @Published private(set) var states: [String: HostState] = [:]
     @Published private(set) var remoteLoginOn: Bool?
+    /// Port 22 probe results for hosts Bonjour does not see (Tailscale IPs, other subnets).
+    @Published private(set) var probed: [String: Bool] = [:]
 
     private var browser: NetServiceBrowser?
+    /// start()/stop() pairs from the dashboard section and the sidebar; browsing runs while any is visible.
+    private var viewers = 0
+    private var probeTimer: Timer?
     private var resolving: [NetService] = []
     private let localHost: String? = SCDynamicStoreCopyLocalHostName(nil).map { RemoteHostPolicy.normalize("\($0 as String).local") }
 
@@ -352,19 +374,39 @@ final class RemoteMacsModel: NSObject, ObservableObject, NetServiceBrowserDelega
     }
 
     func start() {
+        viewers += 1
         Task { remoteLoginOn = await RemoteSSH.isRemoteLoginOn() }
         guard browser == nil else { return }
         let b = NetServiceBrowser()
         b.delegate = self
         b.searchForServices(ofType: "_ssh._tcp.", inDomain: "local.")
         browser = b
+        probeManual()
+        probeTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.probeManual() }
+        }
     }
 
     func stop() {
+        viewers = max(0, viewers - 1)
+        guard viewers == 0 else { return }
         browser?.stop()
         browser = nil
         resolving.forEach { $0.stop() }
         resolving = []
+        probeTimer?.invalidate()
+        probeTimer = nil
+    }
+
+    /// Green dot: Bonjour sees the Mac's ssh service, or its port 22 answered the last probe.
+    func isReachable(_ host: String) -> Bool {
+        discovered.contains { $0.host == host } || probed[host] == true
+    }
+
+    private func probeManual() {
+        for host in manual where !discovered.contains(where: { $0.host == host }) && RemoteHostPolicy.isAllowedHost(host) {
+            Task { probed[host] = await RemoteSSH.isPortOpen(host: host) }
+        }
     }
 
     func user(for host: String) -> String {
@@ -385,6 +427,7 @@ final class RemoteMacsModel: NSObject, ObservableObject, NetServiceBrowserDelega
         if !manual.contains(host) {
             manual.append(host)
             UserDefaults.standard.set(manual, forKey: Self.manualKey)
+            Task { probed[host] = await RemoteSSH.isPortOpen(host: host) }
         }
         return true
     }
@@ -468,7 +511,7 @@ struct RemoteMacsSection: View {
                 .accessibilityLabel(expanded ? "Uzak Mac'leri gizle" : "Uzak Mac'leri göster")
                 Spacer()
                 if expanded {
-                    TextField("ad.local ya da IP", text: $manualHost)
+                    TextField("ad.local ya da 100.x IP", text: $manualHost)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 170)
                         .onSubmit(addManual)
@@ -487,14 +530,14 @@ struct RemoteMacsSection: View {
             }
             Button("Vazgeç", role: .cancel) { setupHost = nil }
         } message: {
-            Text("Şifrenizi yalnızca kendi Mac'iniz olduğundan eminseniz girin. Yeni sekmede sunucu anahtarını onaylamanız ve o Mac'in şifresini bir kez girmeniz istenecek.")
+            Text("\(setupHost.map { "\(model.user(for: $0))@\($0)" } ?? "") hesabına bağlanılacak. Kullanıcı adı karşı Mac'teki ad olmalı.\n\nŞifrenizi yalnızca kendi Mac'iniz olduğundan eminseniz girin. Yeni sekmede sunucu anahtarını onaylamanız ve o Mac'in şifresini bir kez girmeniz istenecek.")
         }
     }
 
     @ViewBuilder
     private var content: some View {
             if manualError {
-                Text("Yalnızca .local adları, yerel ağ IP'leri ya da known_hosts'taki sunucular eklenebilir.")
+                Text("Yalnızca .local adları, yerel ağ ya da Tailscale (100.x) IP'leri veya known_hosts'taki sunucular eklenebilir.")
                     .font(.system(size: 11)).foregroundStyle(.orange)
             }
             thisMacRow
@@ -530,6 +573,8 @@ struct RemoteMacsSection: View {
         let userValid = RemoteHostPolicy.isValidUser(user.wrappedValue)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
+                Circle().fill(model.isReachable(mac.host) ? Color.green : Color.secondary.opacity(0.4)).frame(width: 7, height: 7)
+                    .help(model.isReachable(mac.host) ? "Ağda görünüyor" : "Şu an ulaşılamıyor")
                 Image(systemName: "network").foregroundStyle(.secondary)
                 Text(mac.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 if mac.title != mac.host {
@@ -587,5 +632,174 @@ struct RemoteMacsSection: View {
     private func addManual() {
         manualError = !model.addManual(manualHost)
         if !manualError { manualHost = "" }
+    }
+}
+
+// MARK: - Sidebar: "Bu Mac" / remote Mac tabs
+
+/// Tab strip above the sidebar's project list. Empty `selection` is this Mac.
+struct SidebarHostTabs: View {
+    @ObservedObject private var model = RemoteMacsModel.shared
+    @Binding var selection: String
+    let accentColor: Color
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                tab(id: "", title: "Bu Mac", icon: "desktopcomputer", dot: nil)
+                ForEach(model.macs) { mac in
+                    tab(id: mac.host, title: mac.title == mac.host ? Self.shortHost(mac.host) : mac.title,
+                        icon: nil, dot: model.isReachable(mac.host))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .onAppear { model.start() }
+        .onDisappear { model.stop() }
+    }
+
+    static func shortHost(_ host: String) -> String {
+        host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+    }
+
+    private func tab(id: String, title: String, icon: String?, dot: Bool?) -> some View {
+        let active = selection == id
+        return Button {
+            selection = id
+        } label: {
+            HStack(spacing: 5) {
+                if let dot {
+                    Circle().fill(dot ? Color.green : Color.secondary.opacity(0.45)).frame(width: 6, height: 6)
+                }
+                if let icon { Image(systemName: icon).font(.system(size: 10, weight: .medium)) }
+                Text(title).lineLimit(1)
+            }
+            .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(active ? accentColor.opacity(0.22) : Color.primary.opacity(0.05)))
+            .overlay(Capsule().strokeBorder(active ? accentColor.opacity(0.8) : .clear, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(dot == nil ? "Bu Mac'in projeleri" : (dot == true ? "Ağda görünüyor" : "Şu an ulaşılamıyor"))
+        .accessibilityLabel(title + (dot == true ? ", bağlanılabilir" : ""))
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// One remote Mac's projects in the sidebar. `openKeys` holds `host|folder` of open remote tabs,
+/// `selectedKey` the one in the selected tab.
+struct SidebarRemoteProjects: View {
+    @ObservedObject private var model = RemoteMacsModel.shared
+    let host: String
+    let openKeys: Set<String>
+    let selectedKey: String?
+    let accentColor: Color
+    let onOpen: (RemoteTarget) -> Void
+
+    var body: some View {
+        let user = model.user(for: host)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Circle().fill(model.isReachable(host) ? Color.green : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
+                Text(model.macs.first { $0.host == host }?.title ?? host)
+                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Button {
+                    model.refresh(host)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SubtleIconButtonStyle())
+                .disabled(model.states[host] == .loading)
+                .help("Projeleri yenile")
+            }
+            Text("\(user)@\(host)").font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
+                .padding(.bottom, 8)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    switch model.states[host] ?? .idle {
+                    case .idle:
+                        EmptyView()
+                    case .loading:
+                        ProgressView().controlSize(.small).padding(12)
+                    case .done(.projects(let projects)):
+                        ForEach(projects) { project in
+                            let key = "\(host)|\(project.path)"
+                            RemoteProjectRow(
+                                project: project, isOpen: openKeys.contains(key), isSelected: selectedKey == key,
+                                accentColor: accentColor,
+                                onClaude: { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .claude)) },
+                                onShell: { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .shell)) }
+                            )
+                        }
+                    case .done(let other):
+                        Text(other.message + (other == .needsSetup ? "\nAna ekrandaki Uzak Mac'ler bölümünden kurulabilir." : ""))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(other == .noProjects ? Color.secondary : Color.orange)
+                            .padding(12)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .onAppear { if model.states[host] == nil { model.refresh(host) } }
+        .onChange(of: host) { _, h in if model.states[h] == nil { model.refresh(h) } }
+    }
+}
+
+private struct RemoteProjectRow: View {
+    let project: RemoteProject
+    let isOpen: Bool
+    let isSelected: Bool
+    let accentColor: Color
+    let onClaude: () -> Void
+    let onShell: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(isOpen ? accentColor.opacity(isSelected ? 1 : 0.55) : .clear)
+                .frame(width: isSelected ? 3 : 2, height: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(project.name).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium)).lineLimit(1)
+                Text(ProjectScanner.relativeModifiedString(for: project.lastUsed))
+                    .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 4)
+            if hovered {
+                Button(action: onClaude) { ToolLogoView(tool: .claude, size: 12) }
+                    .buttonStyle(.plain).help("Claude ile başlat")
+                Button(action: onShell) { Image(systemName: "terminal").font(.system(size: 11)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Terminal")
+            } else if isOpen {
+                Text(isSelected ? "aktif" : "açık").font(.system(size: 10, weight: .medium)).foregroundStyle(accentColor)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? accentColor.opacity(0.14) : Color.primary.opacity(hovered ? 0.06 : 0)))
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(count: 2, perform: onClaude)
+        .help(project.path)
+        .contextMenu {
+            Button("Claude ile başlat", action: onClaude)
+            Button("Terminal", action: onShell)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(project.name + (isSelected ? ", aktif sekme" : isOpen ? ", açık" : ""))
     }
 }

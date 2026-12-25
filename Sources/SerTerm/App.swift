@@ -23,6 +23,11 @@ enum SerTermEntry {
                 let view = Group {
                     if settingsShot {
                         SettingsView(settings: SettingsStore())
+                    } else if CommandLine.arguments.contains("--sidebar") {
+                        ProjectsSidebar(viewModel: vm, usageViewModel: UsageViewModel(), isSearchFocused: .constant(false),
+                                        onLaunchTerminal: { _ in }, onLaunchTool: { _, _, _, _ in }, onReturnFocusToTerminal: {},
+                                        onOpenRemote: { _ in })
+                            .frame(width: 320)
                     } else {
                         DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git,
                                       onOpenRemote: CommandLine.arguments.contains("--remote") ? { _ in } : nil,
@@ -347,7 +352,10 @@ struct ContentView: View {
                         onReturnFocusToTerminal: {
                             isSearchFocused = false
                             tabStore.selectedTab?.focus()
-                        }
+                        },
+                        onOpenRemote: { tabStore.openRemoteTab($0) },
+                        openRemoteKeys: Set(tabStore.tabs.compactMap { $0.remote.map { "\($0.host)|\($0.directory)" } }),
+                        selectedRemoteKey: tabStore.showDashboard ? nil : tabStore.selectedTab?.remote.map { "\($0.host)|\($0.directory)" }
                     )
                     .frame(width: projectsViewModel.sidebarWidth)
                     .overlay(alignment: .leading) {
@@ -1476,10 +1484,11 @@ enum SelfTest {
             expect(!RemoteHostPolicy.isValidUser(u), "user rejected: \(u.debugDescription)")
         }
         for h in ["air.local", "MacBook-Air.local", "192.168.1.5", "10.0.0.1", "172.16.0.1", "172.31.255.255",
-                  "169.254.1.1", "fe80::1", "fe80::1%en0", "fd12:3456::1"] {
+                  "169.254.1.1", "fe80::1", "fe80::1%en0", "fd12:3456::1", "100.64.0.1", "100.85.1.2", "100.127.255.255",
+                  "fd7a:115c:a1e0::1"] {
             expect(RemoteHostPolicy.isAllowedHost(h, isKnown: never), "host ok: \(h)")
         }
-        for h in ["", "8.8.8.8", "172.32.0.1", "127.0.0.1", "::1", "2001:db8::1", "evil.example", "air.local.evil.example",
+        for h in ["", "8.8.8.8", "172.32.0.1", "100.63.255.255", "100.128.0.1", "100.100.100.100.local.x", "127.0.0.1", "::1", "2001:db8::1", "evil.example", "air.local.evil.example",
                   "-oProxyCommand=sh", "-air.local", "air.-x.local", "air.local;id", "a|b.local", "a&b.local", "$(id).local",
                   "`id`.local", "air\n.local", "air\r.local", "air\u{202E}.local", "air\u{2066}.local", "local", ".local",
                   "a..local", "x.local%en0", "fd12::1%en0", "air local", "u@air.local", "air.local:22"] {
