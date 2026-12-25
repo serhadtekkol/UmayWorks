@@ -1614,7 +1614,7 @@ enum SessionBadgeStyle {
     }
 }
 
-private struct ActionChipButtonStyle: ButtonStyle {
+struct ActionChipButtonStyle: ButtonStyle {
     let tint: Color
     var tintAtRest: Bool = false
     @ViewState private var isHovered = false

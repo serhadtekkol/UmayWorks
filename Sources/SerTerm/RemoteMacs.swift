@@ -77,7 +77,20 @@ enum RemoteHostPolicy {
 // MARK: - ssh invocations
 
 struct RemoteTarget: Equatable, Sendable {
-    enum Mode: String, Sendable { case claude, shell }
+    enum Mode: String, Sendable, CaseIterable {
+        case claude, claudeContinue, antigravity, antigravityContinue, shell
+
+        /// Remote command run by `zsh -lic`; fixed words only (see RemoteSSH.remoteCommand).
+        var command: String? {
+            switch self {
+            case .claude: return "claude"
+            case .claudeContinue: return "claude --continue"
+            case .antigravity: return "agy"
+            case .antigravityContinue: return "agy --continue"
+            case .shell: return nil
+            }
+        }
+    }
     let user: String
     let host: String
     let directory: String
@@ -119,7 +132,7 @@ enum RemoteSSH {
     /// no `'`, `!` or `\`, and the folder travels as base64 (`[A-Za-z0-9+/=]` only).
     static func remoteCommand(directory: String, mode: RemoteTarget.Mode) -> String {
         let b64 = Data(directory.utf8).base64EncodedString()
-        let run = mode == .claude ? "exec /bin/zsh -lic \"claude; exec /bin/zsh -l\"" : "exec /bin/zsh -l"
+        let run = mode.command.map { "exec /bin/zsh -lic \"\($0); exec /bin/zsh -l\"" } ?? "exec /bin/zsh -l"
         return "/bin/sh -c 'd=$(printf %s \(b64) | /usr/bin/base64 -D) || exit 1; cd -- \"$d\" || exit 1; \(run)'"
     }
 
@@ -160,6 +173,8 @@ enum RemoteSSH {
     fi
     /usr/bin/ssh-copy-id -i "$k.pub" -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -- "$1"
     if [ $? -eq 0 ]; then
+      # A passphrase is asked once more and kept in the Keychain, so listing (BatchMode) can use the key.
+      /usr/bin/ssh-add --apple-use-keychain "$k"
       printf "\\nAnahtar kuruldu. Artık listeden şifresiz bağlanabilirsiniz.\\n"
     else
       printf "\\nAnahtar kurulamadı. Şifre reddedildiyse kullanıcı adını kontrol edin: karşı Mac'teki kullanıcı adı gerekir.\\n"
@@ -244,7 +259,7 @@ enum RemoteSSH {
             switch self {
             case .projects: return ""
             case .noProjects: return "Bu Mac'te Claude projesi yok"
-            case .needsSetup: return "Bağlantı kurulmadı / Anahtarı kur (kullanıcı adı karşı Mac'teki ad mı?)"
+            case .needsSetup: return "Bağlantı kurulmadı / Anahtarı kur (kullanıcı adı karşı Mac'teki ad mı? Anahtarın parolası varsa Anahtarı kur'u bir kez daha çalıştırın.)"
             case .unreachable: return "Ulaşılamıyor (Mac açık mı? Sistem Ayarları › Gizlilik ve Güvenlik › Yerel Ağ'da UmayWorks izinli mi?)"
             case .hostKeyChanged: return "Sunucu anahtarı değişmiş"
             case .failed: return "Bağlantı hatası"
@@ -277,6 +292,7 @@ enum RemoteSSH {
     /// Lists the Claude projects on `host`. Off the main thread; killed after 20 s.
     static func fetchProjects(user: String, host: String) async -> ListResult {
         ensureSSHDirectory()
+        await loadKeychainKeys()
         let result: ListResult = await Task.detached(priority: .userInitiated) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: ssh)
@@ -307,6 +323,21 @@ enum RemoteSSH {
         log.notice("list \(host, privacy: .public): \(result.logLabel, privacy: .public)")
         return result
     }
+
+    /// Passphrase-protected keys stored by `ssh-add --apple-use-keychain` (key setup) go into the agent;
+    /// BatchMode cannot ask for a passphrase. Never prompts. Runs once per launch.
+    private static let keychainLoad = Task.detached(priority: .utility) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-add")
+        p.arguments = ["-q", "--apple-load-keychain"]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return }
+        p.waitUntilExit()
+    }
+
+    static func loadKeychainKeys() async { await keychainLoad.value }
 
     /// TCP connect to port 22 within 3 s; the host must already be allowed (RemoteHostPolicy).
     static func isPortOpen(host: String) async -> Bool {
@@ -484,6 +515,7 @@ final class RemoteMacsModel: NSObject, ObservableObject, NetServiceBrowserDelega
 
 struct RemoteMacsSection: View {
     @ObservedObject private var model = RemoteMacsModel.shared
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
     let onOpen: (RemoteTarget) -> Void
     let onSetup: (_ user: String, _ host: String) -> Void
 
@@ -622,8 +654,14 @@ struct RemoteMacsSection: View {
             Text(project.path).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
             Spacer()
             Text(ProjectScanner.relativeModifiedString(for: project.lastUsed)).font(.system(size: 11)).foregroundStyle(.tertiary)
-            Button("Claude ile başlat") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .claude)) }
-                .controlSize(.small)
+            if AIToolSettings.isEnabled(.claude, disabled: disabledTools) {
+                Button("Claude ile başlat") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .claude)) }
+                    .controlSize(.small)
+            }
+            if AIToolSettings.isEnabled(.antigravity, disabled: disabledTools) {
+                Button("Antigravity") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .antigravity)) }
+                    .controlSize(.small)
+            }
             Button("Terminal") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .shell)) }
                 .controlSize(.small)
         }
@@ -694,6 +732,8 @@ struct SidebarHostTabs: View {
 /// `selectedKey` the one in the selected tab.
 struct SidebarRemoteProjects: View {
     @ObservedObject private var model = RemoteMacsModel.shared
+    @AppStorage(AIToolSettings.key) private var disabledTools = ""
+    @ViewState private var query = ""
     let host: String
     let openKeys: Set<String>
     let selectedKey: String?
@@ -723,6 +763,10 @@ struct SidebarRemoteProjects: View {
             }
             Text("\(user)@\(host)").font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
                 .padding(.bottom, 8)
+            TextField("Proje ara…", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .padding(.bottom, 8)
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -732,13 +776,18 @@ struct SidebarRemoteProjects: View {
                     case .loading:
                         ProgressView().controlSize(.small).padding(12)
                     case .done(.projects(let projects)):
-                        ForEach(projects) { project in
+                        let shown = Self.filter(projects, query: query)
+                        if shown.isEmpty {
+                            Text("Eşleşen proje yok").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(12)
+                        }
+                        ForEach(shown) { project in
                             let key = "\(host)|\(project.path)"
                             RemoteProjectRow(
                                 project: project, isOpen: openKeys.contains(key), isSelected: selectedKey == key,
                                 accentColor: accentColor,
-                                onClaude: { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .claude)) },
-                                onShell: { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .shell)) }
+                                claudeOn: AIToolSettings.isEnabled(.claude, disabled: disabledTools),
+                                agyOn: AIToolSettings.isEnabled(.antigravity, disabled: disabledTools),
+                                onOpen: { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: $0)) }
                             )
                         }
                     case .done(let other):
@@ -755,7 +804,17 @@ struct SidebarRemoteProjects: View {
         .padding(.top, 8)
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { if model.states[host] == nil { model.refresh(host) } }
-        .onChange(of: host) { _, h in if model.states[h] == nil { model.refresh(h) } }
+        .onChange(of: host) { _, h in
+            query = ""
+            if model.states[h] == nil { model.refresh(h) }
+        }
+    }
+
+    /// Case- and diacritic-insensitive match on folder name or full path.
+    static func filter(_ projects: [RemoteProject], query: String) -> [RemoteProject] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return projects }
+        return projects.filter { $0.path.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 }
 
@@ -764,9 +823,11 @@ private struct RemoteProjectRow: View {
     let isOpen: Bool
     let isSelected: Bool
     let accentColor: Color
-    let onClaude: () -> Void
-    let onShell: () -> Void
+    let claudeOn: Bool
+    let agyOn: Bool
+    let onOpen: (RemoteTarget.Mode) -> Void
     @ViewState private var hovered = false
+    @ViewState private var popoverFor: RemoteTarget.Mode?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -774,18 +835,25 @@ private struct RemoteProjectRow: View {
                 .fill(isOpen ? accentColor.opacity(isSelected ? 1 : 0.55) : .clear)
                 .frame(width: isSelected ? 3 : 2, height: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text(project.name).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium)).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(project.name).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium)).lineLimit(1)
+                    if isOpen {
+                        Text(isSelected ? "aktif" : "açık").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(accentColor)
+                    }
+                }
                 Text(ProjectScanner.relativeModifiedString(for: project.lastUsed))
                     .font(.system(size: 10.5)).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 4)
-            if hovered {
-                Button(action: onClaude) { ToolLogoView(tool: .claude, size: 12) }
-                    .buttonStyle(.plain).help("Claude ile başlat")
-                Button(action: onShell) { Image(systemName: "terminal").font(.system(size: 11)) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Terminal")
-            } else if isOpen {
-                Text(isSelected ? "aktif" : "açık").font(.system(size: 10, weight: .medium)).foregroundStyle(accentColor)
+            HStack(spacing: 2) {
+                Button { onOpen(.shell) } label: {
+                    Image(systemName: "terminal").font(.system(size: 10.5, weight: .medium)).frame(width: 22, height: 22)
+                }
+                .buttonStyle(ActionChipButtonStyle(tint: .primary))
+                .help("Terminalde aç")
+                .accessibilityLabel("Terminalde aç: \(project.name)")
+                if claudeOn { toolButton(.claude, .claudeContinue, tool: .claude, tint: SessionBadgeStyle.claudeColor) }
+                if agyOn { toolButton(.antigravity, .antigravityContinue, tool: .antigravity, tint: SessionBadgeStyle.antigravityColor) }
             }
         }
         .padding(.horizontal, 6)
@@ -793,13 +861,39 @@ private struct RemoteProjectRow: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? accentColor.opacity(0.14) : Color.primary.opacity(hovered ? 0.06 : 0)))
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .onTapGesture(count: 2, perform: onClaude)
+        .onTapGesture(count: 2) { if claudeOn { onOpen(.claude) } else { onOpen(.shell) } }
         .help(project.path)
         .contextMenu {
-            Button("Claude ile başlat", action: onClaude)
-            Button("Terminal", action: onShell)
+            if claudeOn {
+                Button("Claude ile başlat") { onOpen(.claude) }
+                Button("Claude: son konuşmaya devam et") { onOpen(.claudeContinue) }
+            }
+            if agyOn {
+                Button("Antigravity ile başlat") { onOpen(.antigravity) }
+                Button("Antigravity: son konuşmaya devam et") { onOpen(.antigravityContinue) }
+            }
+            Button("Terminalde aç") { onOpen(.shell) }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(project.name + (isSelected ? ", aktif sekme" : isOpen ? ", açık" : ""))
+    }
+
+    /// Click opens a small menu: new session or continue the folder's last conversation.
+    private func toolButton(_ fresh: RemoteTarget.Mode, _ resume: RemoteTarget.Mode, tool: CLITool, tint: Color) -> some View {
+        Button { popoverFor = fresh } label: {
+            ToolLogoView(tool: tool, size: 12.5, fallbackWeight: .medium, fallbackScale: 0.85).frame(width: 22, height: 22)
+        }
+        .buttonStyle(ActionChipButtonStyle(tint: tint, tintAtRest: true))
+        .help("\(tool.displayName) ile başlat")
+        .accessibilityLabel("\(tool.displayName) ile başlat: \(project.name)")
+        .popover(isPresented: Binding(get: { popoverFor == fresh }, set: { if !$0 { popoverFor = nil } }), arrowEdge: .leading) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(tool.displayName) · \(project.name)").font(.system(size: 12, weight: .semibold))
+                Button("Son konuşmaya devam et") { popoverFor = nil; onOpen(resume) }
+                    .buttonStyle(.borderedProminent)
+                Button("Yeni oturum") { popoverFor = nil; onOpen(fresh) }
+            }
+            .padding(12)
+        }
     }
 }

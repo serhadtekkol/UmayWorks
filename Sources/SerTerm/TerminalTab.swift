@@ -404,7 +404,7 @@ final class TabStore: ObservableObject {
         return appendTab(
             projectName: target.name,
             sessionKind: .terminal,
-            subtitle: target.mode == .claude ? "claude · \(target.shortHost)" : target.shortHost,
+            subtitle: target.mode.command.map { "\($0) · \(target.shortHost)" } ?? target.shortHost,
             launchSpec: RemoteSSH.sessionLaunchSpec(target),
             remote: target
         )

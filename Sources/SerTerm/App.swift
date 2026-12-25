@@ -1510,12 +1510,18 @@ enum SelfTest {
             }
             expect(!args.contains { $0.contains("StrictHostKeyChecking=no") || $0.contains("accept-new") }, "no host key auto-accept")
         }
-        let cmd = RemoteSSH.remoteCommand(directory: dir, mode: .claude)
-        let body = cmd.drop { $0 != "'" }.dropFirst().prefix { $0 != "'" }
-        expect(cmd.hasPrefix("/bin/sh -c '") && cmd.hasSuffix("'") && cmd.filter { $0 == "'" }.count == 2, "remote command: one single-quoted body")
-        expect(!body.contains("!") && !body.contains("\\") && !body.contains("\n"), "remote body safe for fish/tcsh")
         let b64 = Data(dir.utf8).base64EncodedString()
-        expect(body.contains(" \(b64) ") && b64.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }, "folder only as base64")
+        for mode in RemoteTarget.Mode.allCases {
+            let cmd = RemoteSSH.remoteCommand(directory: dir, mode: mode)
+            let body = cmd.drop { $0 != "'" }.dropFirst().prefix { $0 != "'" }
+            expect(cmd.hasPrefix("/bin/sh -c '") && cmd.hasSuffix("'") && cmd.filter { $0 == "'" }.count == 2, "remote command \(mode): one single-quoted body")
+            expect(!body.contains("!") && !body.contains("\\") && !body.contains("\n"), "remote body \(mode) safe for fish/tcsh")
+            expect(body.contains(" \(b64) ") && body.contains(mode.command ?? "exec /bin/zsh -l"), "remote body \(mode) runs its tool")
+        }
+        expect(b64.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }, "folder only as base64")
+        let projects = [RemoteProject(path: "/Users/a/Çiçek App", lastUsed: .now), RemoteProject(path: "/Users/a/other", lastUsed: .now)]
+        expect(SidebarRemoteProjects.filter(projects, query: " cicek ").map(\.name) == ["Çiçek App"], "remote search: case/diacritic-insensitive")
+        expect(SidebarRemoteProjects.filter(projects, query: "").count == 2, "remote search: empty query shows all")
         // The decoding half of the remote script, run locally, gives back the exact folder.
         expect(run("/bin/sh", ["-c", "printf %s \(b64) | /usr/bin/base64 -D"]) == Data(dir.utf8), "base64 -D round-trips the folder")
         for script in [RemoteSSH.sessionWrapper, RemoteSSH.setupWrapper, RemoteSSH.listScript] {
