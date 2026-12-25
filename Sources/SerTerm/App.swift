@@ -24,7 +24,9 @@ enum SerTermEntry {
                     if settingsShot {
                         SettingsView(settings: SettingsStore())
                     } else {
-                        DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git)
+                        DashboardView(projects: vm, onOpenTerminal: { _ in }, onOpenTool: { _, _, _ in }, previewGit: git,
+                                      onOpenRemote: CommandLine.arguments.contains("--remote") ? { _ in } : nil,
+                                      onRemoteKeySetup: { _, _ in })
                     }
                 }
                     .frame(width: settingsShot ? 520 : 1100, height: settingsShot ? 820 : 900)
@@ -100,7 +102,7 @@ struct SerTermApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Yeni Sekme") {
-                    tabStore.openNewTerminalTab()
+                    tabStore.openNewTabLikeSelected()
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
@@ -526,7 +528,9 @@ struct ContentView: View {
                 onOpenTerminal: openTerminal,
                 onOpenTool: { project, kind, mode in
                     projectsViewModel.launchToolDirectly(project: project, kind: kind, mode: mode, onLaunchTool: openTool)
-                }
+                },
+                onOpenRemote: { tabStore.openRemoteTab($0) },
+                onRemoteKeySetup: { tabStore.openKeySetupTab(user: $0, host: $1) }
             )
         } else if let activeTab = tabStore.selectedTab {
             ZStack(alignment: .bottom) {
@@ -558,6 +562,22 @@ struct ContentView: View {
     }
 }
 
+/// Active-tab highlight, stored as "#RRGGBB"; empty means the system accent color.
+enum ActiveTabColor {
+    static let key = "serterm.activeTabColor"
+
+    static func color(from hex: String) -> Color {
+        guard hex.count == 7, hex.hasPrefix("#"), let v = UInt32(hex.dropFirst(), radix: 16) else { return .accentColor }
+        return Color(.sRGB, red: Double(v >> 16 & 0xFF) / 255, green: Double(v >> 8 & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+    }
+
+    static func hex(from color: Color) -> String {
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return "" }
+        func byte(_ x: CGFloat) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
+    }
+}
+
 private struct TabPillView: View {
     @ObservedObject var tab: TerminalTab
     let index: Int
@@ -568,6 +588,7 @@ private struct TabPillView: View {
     let onClose: () -> Void
 
     @ViewState private var isHovered: Bool = false
+    @AppStorage(ActiveTabColor.key) private var activeTabHex = ""
 
     var body: some View {
         HStack(spacing: 6) {
@@ -618,6 +639,9 @@ private struct TabPillView: View {
     }
 
     private var tabTooltip: String {
+        if let remote = tab.remote {
+            return "\(remote.user)@\(remote.host):\(remote.directory)\(tab.remoteConnected ? "" : " · bağlı değil")"
+        }
         let base = tab.subtitle.map { "\(tab.title) — \($0)" } ?? tab.currentDirectory
         if let tool = tab.activeCLITool {
             return "\(tool.displayName) · \(base)"
@@ -626,6 +650,9 @@ private struct TabPillView: View {
     }
 
     private var accessibilityTitle: String {
+        if let remote = tab.remote {
+            return "Sekme \(index + 1): uzak Mac \(remote.host), \(tab.title)"
+        }
         if let tool = tab.activeCLITool {
             return "Sekme \(index + 1): \(tool.displayName), \(tab.title)"
         }
@@ -634,7 +661,18 @@ private struct TabPillView: View {
 
     @ViewBuilder
     private var sessionBadge: some View {
-        if let tool = tab.activeCLITool {
+        if let remote = tab.remote {
+            // Green while ssh runs in the foreground; grey while the tab waits to reconnect.
+            HStack(spacing: 3) {
+                Image(systemName: "network")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tab.remoteConnected ? Color.green : Color.secondary)
+                Text(remote.shortHost)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } else if let tool = tab.activeCLITool {
             ToolLogoView(
                 tool: tool,
                 size: 14,
@@ -652,14 +690,12 @@ private struct TabPillView: View {
     @ViewBuilder
     private var pillBackground: some View {
         if isSelected {
+            let tint = ActiveTabColor.color(from: activeTabHex)
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.92))
+                .fill(tint.opacity(isDark ? 0.30 : 0.20))
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            Color.primary.opacity(isDark ? 0.12 : 0.08),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(tint.opacity(0.9), lineWidth: 1.5)
                 )
                 .shadow(
                     color: Color.black.opacity(isDark ? 0.25 : 0.06),
@@ -777,6 +813,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var fontFamilies: [String] = TerminalFontConfig.installedMonospacedFamilies()
     @AppStorage(AIToolSettings.key) private var disabledTools = ""
+    @AppStorage(ActiveTabColor.key) private var activeTabHex = ""
     @ViewState private var installedTools: [CLITool: Bool] = [:]
     @ObservedObject private var updateStatus = UpdateStatus.shared
 
@@ -895,6 +932,19 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
+
+            settingsRow(title: "Sekme") {
+                ColorPicker("Aktif sekme rengi", selection: Binding(
+                    get: { ActiveTabColor.color(from: activeTabHex) },
+                    set: { activeTabHex = ActiveTabColor.hex(from: $0) }
+                ), supportsOpacity: false)
+                .labelsHidden()
+                if !activeTabHex.isEmpty {
+                    Button("Varsayılan") { activeTabHex = "" }
+                        .controlSize(.small)
+                }
+                Spacer()
             }
 
             // Tema
@@ -1187,6 +1237,11 @@ enum SelfTest {
         testNotchHookParsing()
         testNotchBridgeEncoding()
         testNotchURLParsing()
+        testActiveTabColor()
+        testRemoteHostPolicy()
+        testRemoteSSHCommands()
+        testRemoteProjectListing()
+        testClipboardReadGuard()
         testNotchActivityDescription()
         testProcessCLIDetection()
         testThemesAndFontClamping()
@@ -1253,6 +1308,13 @@ enum SelfTest {
         expect(TaskStatusHooks.activity(tool: "Bash", input: ["command": "ls -la"]) == "Komut: ls -la", "Bash without a description falls back to the command")
         expect(TaskStatusHooks.activity(tool: "Bash", input: ["command": "ls", "description": ""]) == "Komut: ls", "an empty description falls back too")
         expect(TaskStatusHooks.activity(tool: "Agent", input: ["description": "Kodu incele"]) == "Alt görev: Kodu incele", "Agent shows its description")
+    }
+
+    private static func testActiveTabColor() {
+        expect(ActiveTabColor.hex(from: ActiveTabColor.color(from: "#FF8800")) == "#FF8800", "active tab color round-trips")
+        for bad in ["", "FF8800", "#GG0000", "#FFF"] {
+            expect(ActiveTabColor.color(from: bad) == .accentColor, "bad hex \"\(bad)\" falls back to accent")
+        }
     }
 
     private static func testNotchURLParsing() {
@@ -1405,6 +1467,113 @@ enum SelfTest {
         } catch {
             expect(false, "Failed to set up temp Claude test directory: \(error)")
         }
+    }
+
+    private static func testRemoteHostPolicy() {
+        let never: (String) -> Bool = { _ in false }
+        for u in ["alice", "a.b_c-d", "User1"] { expect(RemoteHostPolicy.isValidUser(u), "user ok: \(u)") }
+        for u in ["", "-oProxyCommand=x", "a b", "a@b", "a;b", "$(id)", "ü", "a\nb", "a\u{202E}b", String(repeating: "a", count: 65)] {
+            expect(!RemoteHostPolicy.isValidUser(u), "user rejected: \(u.debugDescription)")
+        }
+        for h in ["air.local", "MacBook-Air.local", "192.168.1.5", "10.0.0.1", "172.16.0.1", "172.31.255.255",
+                  "169.254.1.1", "fe80::1", "fe80::1%en0", "fd12:3456::1"] {
+            expect(RemoteHostPolicy.isAllowedHost(h, isKnown: never), "host ok: \(h)")
+        }
+        for h in ["", "8.8.8.8", "172.32.0.1", "127.0.0.1", "::1", "2001:db8::1", "evil.example", "air.local.evil.example",
+                  "-oProxyCommand=sh", "-air.local", "air.-x.local", "air.local;id", "a|b.local", "a&b.local", "$(id).local",
+                  "`id`.local", "air\n.local", "air\r.local", "air\u{202E}.local", "air\u{2066}.local", "local", ".local",
+                  "a..local", "x.local%en0", "fd12::1%en0", "air local", "u@air.local", "air.local:22"] {
+            expect(!RemoteHostPolicy.isAllowedHost(h, isKnown: never), "host rejected: \(h.debugDescription)")
+        }
+        expect(RemoteHostPolicy.isAllowedHost("build.example", isKnown: { $0 == "build.example" }), "known_hosts entry allowed")
+        expect(!RemoteHostPolicy.isAllowedHost("-oProxyCommand=x", isKnown: { _ in true }), "known_hosts never admits an option")
+        expect(RemoteHostPolicy.normalize("Air.Local.") == "air.local", "trailing dot dropped, lowercased")
+    }
+
+    private static func testRemoteSSHCommands() {
+        let dir = "/Users/x/it's \"q\" ;|&$()`id`\n!\\ \u{202E}ğ"
+        let target = RemoteTarget(user: "u", host: "air.local", directory: dir, mode: .claude)
+        for args in [RemoteSSH.listArguments(user: "u", host: "air.local"), RemoteSSH.sessionArguments(target)] {
+            let i = args.firstIndex(of: "--")
+            expect(i != nil && args[i! + 1] == "u@air.local", "-- right before the target")
+            for opt in ["ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "StrictHostKeyChecking=yes"] {
+                expect(args.firstIndex(of: opt).map { $0 > 0 && args[$0 - 1] == "-o" } == true, "ssh option \(opt)")
+            }
+            expect(!args.contains { $0.contains("StrictHostKeyChecking=no") || $0.contains("accept-new") }, "no host key auto-accept")
+        }
+        let cmd = RemoteSSH.remoteCommand(directory: dir, mode: .claude)
+        let body = cmd.drop { $0 != "'" }.dropFirst().prefix { $0 != "'" }
+        expect(cmd.hasPrefix("/bin/sh -c '") && cmd.hasSuffix("'") && cmd.filter { $0 == "'" }.count == 2, "remote command: one single-quoted body")
+        expect(!body.contains("!") && !body.contains("\\") && !body.contains("\n"), "remote body safe for fish/tcsh")
+        let b64 = Data(dir.utf8).base64EncodedString()
+        expect(body.contains(" \(b64) ") && b64.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }, "folder only as base64")
+        // The decoding half of the remote script, run locally, gives back the exact folder.
+        expect(run("/bin/sh", ["-c", "printf %s \(b64) | /usr/bin/base64 -D"]) == Data(dir.utf8), "base64 -D round-trips the folder")
+        for script in [RemoteSSH.sessionWrapper, RemoteSSH.setupWrapper, RemoteSSH.listScript] {
+            expect(run("/bin/sh", ["-n", "-c", script]) != nil, "wrapper script parses")
+        }
+        let samples = ["a'b", "'\u{301}x", "e\u{301}'", "it's \"ok\" $HOME `id` \\"]
+        for sample in samples {
+            expect(run("/bin/sh", ["-c", "printf %s " + Launcher.shellQuote(sample)]) == Data(sample.utf8), "shellQuote round-trips \(sample.debugDescription)")
+        }
+    }
+
+    private static func testRemoteProjectListing() {
+        let parsed = RemoteSSH.parseProjectList("100\t/a/old\n300\t/b/new/\nx\t/bad\n200\trelative\n50\t/a/old\n10\t/evil\u{202E}gpj\n5\t/ctl\u{7}x\nnoTab\n")
+        expect(parsed.map(\.path) == ["/b/new", "/a/old"], "parse: newest first, deduped, bad lines dropped: \(parsed.map(\.path))")
+        expect(parsed.last?.lastUsed == Date(timeIntervalSince1970: 100), "parse keeps newest mtime per path")
+        expect(RemoteSSH.classify(exitCode: 0, stdout: "", stderr: "") == .noProjects, "classify: empty")
+        expect(RemoteSSH.classify(exitCode: 255, stdout: "", stderr: "u@h: Permission denied (publickey,password).") == .needsSetup, "classify: auth")
+        expect(RemoteSSH.classify(exitCode: 255, stdout: "", stderr: "Host key verification failed.") == .needsSetup, "classify: unknown host")
+        expect(RemoteSSH.classify(exitCode: 255, stdout: "", stderr: "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.") == .hostKeyChanged, "classify: key changed wins")
+        expect(RemoteSSH.classify(exitCode: 255, stdout: "", stderr: "ssh: connect to host h port 22: Operation timed out") == .unreachable, "classify: timeout")
+        expect(RemoteSSH.classify(exitCode: 255, stdout: "", stderr: "ssh: Could not resolve hostname h: nodename nor servname provided") == .unreachable, "classify: resolve")
+
+        // The listing script against a fake home: only `projects` keys leave the file, missing folders are skipped.
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("umayworks-remote-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: home) }
+        let p1 = home.appendingPathComponent("p 1").path, p2 = home.appendingPathComponent("p2").path
+        try? fm.createDirectory(atPath: p1, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: p2, withIntermediateDirectories: true)
+        let json = #"{"oauthAccount":{"emailAddress":"SECRET-MAIL"},"projects":{"\#(p1)":{"mcpServers":{"x":{"env":{"T":"SECRET-TOKEN"}}}},"/nonexistent/z":{}}}"#
+        fm.createFile(atPath: home.appendingPathComponent(".claude.json").path, contents: Data(json.utf8))
+        let out = run("/bin/sh", ["-s"], stdin: RemoteSSH.listScript, env: ["HOME": home.path, "PATH": "/usr/bin:/bin"]).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        expect(RemoteSSH.parseProjectList(out).map(\.path) == [p1], "list script: projects keys only, existing folders: \(out.debugDescription)")
+        expect(!out.contains("SECRET") && !out.contains("nonexistent"), "list script leaks nothing else from ~/.claude.json")
+        // Fallback without ~/.claude.json: cwd of the newest session file.
+        try? fm.removeItem(atPath: home.appendingPathComponent(".claude.json").path)
+        let sessions = home.appendingPathComponent(".claude/projects/enc")
+        try? fm.createDirectory(at: sessions, withIntermediateDirectories: true)
+        fm.createFile(atPath: sessions.appendingPathComponent("s.jsonl").path, contents: Data(#"{"type":"x","cwd":"\#(p2)","message":"SECRET"}"#.utf8))
+        let out2 = run("/bin/sh", ["-s"], stdin: RemoteSSH.listScript, env: ["HOME": home.path, "PATH": "/usr/bin:/bin"]).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        expect(RemoteSSH.parseProjectList(out2).map(\.path) == [p2] && !out2.contains("SECRET"), "list script fallback reads cwd only: \(out2.debugDescription)")
+    }
+
+    private static func testClipboardReadGuard() {
+        let (guarded, leaky) = MainActor.assumeIsolated { (ClipboardReadGuard.selfTest(), ClipboardReadGuard.selfTest(leakForTest: true)) }
+        expect(guarded.contains("\u{1b}[?") && !guarded.contains("]52;"), "OSC 52 clipboard read gets no reply: \(guarded.debugDescription)")
+        expect(leaky.contains("]52;"), "control: the test sees an OSC 52 reply when reads are allowed: \(leaky.debugDescription)")
+    }
+
+    /// Runs a tool; stdout on exit 0, else nil.
+    private static func run(_ path: String, _ args: [String], stdin: String? = nil, env: [String: String]? = nil) -> Data? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        if let env { p.environment = env }
+        let out = Pipe(), input = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = stdin == nil ? FileHandle.nullDevice : input
+        guard (try? p.run()) != nil else { return nil }
+        if let stdin {
+            input.fileHandleForWriting.write(Data(stdin.utf8))
+            try? input.fileHandleForWriting.close()
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? data : nil
     }
 
     private static func testShellQuoting() {

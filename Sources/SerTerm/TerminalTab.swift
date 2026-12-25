@@ -46,16 +46,22 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
     let initialDirectory: String
     let sessionKind: SessionKind
     let subtitle: String?
+    /// Set when this tab runs ssh to another Mac; ⌘T reopens the same host and folder.
+    let remote: RemoteTarget?
 
     @Published var title: String
     @Published var currentDirectory: String
     @Published var isRunning: Bool = true
     @Published var lastExitCode: Int32?
     @Published var activeCLITool: CLITool?
+    /// Remote tab whose foreground process group currently runs ssh (polled from the process, not the screen).
+    @Published var remoteConnected = false
 
     let terminalView: LocalProcessTerminalView
     let hostView: TerminalPaddedHostView
     let outputClock = OutputClock()
+    /// Strong ref: `terminalDelegate` is weak.
+    private let clipboardGuard: ClipboardReadGuard
 
     private let launchSpec: ShellLaunchSpec
     private var appliedThemeKey: String?
@@ -67,6 +73,7 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
         projectName: String? = nil,
         sessionKind: SessionKind = .terminal,
         subtitle: String? = nil,
+        remote: RemoteTarget? = nil,
         launchSpec: ShellLaunchSpec,
         theme: Theme = .serTerm,
         isDark: Bool = true,
@@ -77,6 +84,7 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
         self.initialDirectory = URL(fileURLWithPath: launchSpec.workingDirectory).standardizedFileURL.path
         self.sessionKind = sessionKind
         self.subtitle = subtitle
+        self.remote = remote
         self.launchSpec = launchSpec
         self.currentDirectory = self.initialDirectory
         self.title = projectName ?? Self.displayTitle(forPath: launchSpec.workingDirectory)
@@ -87,6 +95,8 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
         termView.optionAsMetaKey = true
         self.terminalView = termView
         self.hostView = TerminalPaddedHostView(terminalView: termView)
+        self.clipboardGuard = ClipboardReadGuard(target: termView)
+        termView.terminalDelegate = clipboardGuard
 
         termView.processDelegate = self
         let clock = outputClock
@@ -173,7 +183,8 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
     }
 
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        guard let directory, !directory.isEmpty else { return }
+        // A remote shell reports remote paths; they must not reach the local folder list.
+        guard remote == nil, let directory, !directory.isEmpty else { return }
         let path: String
         if let url = URL(string: directory), url.isFileURL {
             path = url.path
@@ -191,6 +202,9 @@ final class TerminalTab: Identifiable, ObservableObject, LocalProcessTerminalVie
     }
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
+        if let remote {
+            RemoteSSH.log.notice("session \(remote.host, privacy: .public) ended: \(exitCode.map(String.init) ?? "signal", privacy: .public)")
+        }
         isRunning = false
         lastExitCode = exitCode
         activeCLITool = nil
@@ -381,16 +395,50 @@ final class TabStore: ObservableObject {
         )
     }
 
+    /// Callers pass a target built from validated host and user (RemoteHostPolicy); checked again here.
+    @discardableResult
+    func openRemoteTab(_ target: RemoteTarget) -> TerminalTab? {
+        guard RemoteHostPolicy.isValidUser(target.user), RemoteHostPolicy.isAllowedHost(target.host),
+              target.directory.hasPrefix("/"), RemoteHostPolicy.isPlainText(target.directory) else { return nil }
+        RemoteSSH.log.notice("session \(target.host, privacy: .public) start: \(target.mode.rawValue, privacy: .public)")
+        return appendTab(
+            projectName: target.name,
+            sessionKind: .terminal,
+            subtitle: target.mode == .claude ? "claude · \(target.shortHost)" : target.shortHost,
+            launchSpec: RemoteSSH.sessionLaunchSpec(target),
+            remote: target
+        )
+    }
+
+    @discardableResult
+    func openKeySetupTab(user: String, host: String) -> TerminalTab? {
+        guard RemoteHostPolicy.isValidUser(user), RemoteHostPolicy.isAllowedHost(host) else { return nil }
+        RemoteSSH.log.notice("key setup \(host, privacy: .public)")
+        return appendTab(projectName: "Anahtar: \(host)", sessionKind: .terminal, subtitle: "ssh-copy-id",
+                         launchSpec: RemoteSSH.setupLaunchSpec(user: user, host: host))
+    }
+
+    /// ⌘T: a remote tab gets a new shell on the same Mac and folder, any other tab a local shell.
+    func openNewTabLikeSelected() {
+        if !showDashboard, let remote = selectedTab?.remote {
+            openRemoteTab(RemoteTarget(user: remote.user, host: remote.host, directory: remote.directory, mode: .shell))
+        } else {
+            openNewTerminalTab()
+        }
+    }
+
     private func appendTab(
         projectName: String?,
         sessionKind: SessionKind,
         subtitle: String?,
-        launchSpec: ShellLaunchSpec
+        launchSpec: ShellLaunchSpec,
+        remote: RemoteTarget? = nil
     ) -> TerminalTab {
         let tab = TerminalTab(
             projectName: projectName,
             sessionKind: sessionKind,
             subtitle: subtitle,
+            remote: remote,
             launchSpec: launchSpec,
             theme: settings.currentTheme,
             isDark: resolvedIsDark,
@@ -556,7 +604,7 @@ final class TabStore: ObservableObject {
     }
 
     private func pollForegroundProcessesOnce() async {
-        var descriptors: [(id: UUID, fd: Int32)] = []
+        var descriptors: [(id: UUID, fd: Int32, remote: Bool)] = []
         descriptors.reserveCapacity(tabs.count)
 
         for tab in tabs {
@@ -567,27 +615,106 @@ final class TabStore: ObservableObject {
                 continue
             }
             if let fd = tab.duplicatePrimaryPTYDescriptor() {
-                descriptors.append((tab.id, fd))
+                descriptors.append((tab.id, fd, tab.remote != nil))
             }
         }
 
         guard !descriptors.isEmpty else { return }
 
-        let detectedByID = await Task.detached(priority: .utility) { () -> [UUID: CLITool?] in
+        let (detectedByID, sshByID) = await Task.detached(priority: .utility) { () -> ([UUID: CLITool?], [UUID: Bool]) in
             var results: [UUID: CLITool?] = [:]
+            var ssh: [UUID: Bool] = [:]
             results.reserveCapacity(descriptors.count)
             for item in descriptors {
                 defer { close(item.fd) }
                 results[item.id] = ProcessInspector.foregroundCLITool(ptyMasterFD: item.fd)
+                if item.remote { ssh[item.id] = ProcessInspector.foregroundRunsSSH(ptyMasterFD: item.fd) }
             }
-            return results
+            return (results, ssh)
         }.value
 
         for tab in tabs {
+            if let connected = sshByID[tab.id], tab.remoteConnected != connected {
+                tab.remoteConnected = connected
+            }
             guard let toolOpt = detectedByID[tab.id] else { continue }
             if tab.activeCLITool != toolOpt {
                 tab.activeCLITool = toolOpt
             }
         }
+    }
+}
+
+/// Forwards every TerminalViewDelegate call to the terminal view except OSC 52 clipboard reads,
+/// so a program (or a remote host) cannot read the Mac's clipboard. `clipboardRead` on
+/// LocalProcessTerminalView is `public`, not `open`, so it cannot be overridden.
+@MainActor
+class ClipboardReadGuard: TerminalViewDelegate {
+    private weak var target: LocalProcessTerminalView?
+
+    init(target: LocalProcessTerminalView) { self.target = target }
+
+    private var t: TerminalViewDelegate? { target }
+
+    func clipboardRead(source: TerminalView) -> Data? { nil }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { t?.sizeChanged(source: source, newCols: newCols, newRows: newRows) }
+    func setTerminalTitle(source: TerminalView, title: String) { t?.setTerminalTitle(source: source, title: title) }
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) { t?.hostCurrentDirectoryUpdate(source: source, directory: directory) }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { t?.send(source: source, data: data) }
+    func scrolled(source: TerminalView, position: Double) { t?.scrolled(source: source, position: position) }
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { t?.requestOpenLink(source: source, request: request) }
+    @available(*, deprecated)
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) { t?.requestOpenLink(source: source, link: link, params: params) }
+    func bell(source: TerminalView) { t?.bell(source: source) }
+    func bell(source: TerminalView, style: BellStyle) { t?.bell(source: source, style: style) }
+    func clipboardCopy(source: TerminalView, content: Data) { t?.clipboardCopy(source: source, content: content) }
+    func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities {
+        t?.kittyClipboardCapabilities(source: source) ?? []
+    }
+    func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? {
+        t?.kittyClipboardAvailableMimeTypes(source: source, location: location)
+    }
+    func kittyClipboardRead(source: TerminalView, location: KittyClipboardLocation, mimeType: String) -> KittyClipboardReadResult? {
+        t?.kittyClipboardRead(source: source, location: location, mimeType: mimeType)
+    }
+    func kittyClipboardWrite(source: TerminalView, location: KittyClipboardLocation, content: KittyClipboardWriteContent) -> KittyClipboardWriteResult {
+        t?.kittyClipboardWrite(source: source, location: location, content: content) ?? .unsupported
+    }
+    func kittyClipboardRequestPermission(source: TerminalView, request: KittyClipboardPermissionRequest) -> KittyClipboardPermissionResult {
+        t?.kittyClipboardRequestPermission(source: source, request: request) ?? .deny
+    }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { t?.iTermContent(source: source, content: content) }
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) { t?.rangeChanged(source: source, startY: startY, endY: endY) }
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) { t?.programStatusChanged(source: source, records: records) }
+    func selectionFinished(source: TerminalView) { t?.selectionFinished(source: source) }
+    func progressReport(source: TerminalView, report: Terminal.ProgressReport) { t?.progressReport(source: source, report: report) }
+    func notification(source: TerminalView, title: String, body: String) { t?.notification(source: source, title: title, body: body) }
+}
+
+extension ClipboardReadGuard {
+    /// Self-test, end to end: a real process sends an OSC 52 query (`ESC ] 52 ; c ; ? BEL`) and a DA query
+    /// (`ESC [ c`), then records what comes back on its stdin. The DA reply proves replies arrive at all.
+    /// Returns the recorded bytes as text.
+    static func selfTest(leakForTest: Bool = false) -> String {
+        final class Leaky: ClipboardReadGuard {
+            override func clipboardRead(source: TerminalView) -> Data? { Data("LEAK".utf8) }
+        }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("umayworks-osc52-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let guardDelegate = leakForTest ? Leaky(target: view) : ClipboardReadGuard(target: view)
+        view.terminalDelegate = guardDelegate
+        let script = #"stty raw -echo min 0 time 10; printf '\033]52;c;?\007\033[c'; /bin/dd bs=1 count=200 of="$1" 2>/dev/null"#
+        view.startProcess(executable: "/bin/sh", args: ["-c", script, "osc52", out.path], environment: ["TERM=xterm-256color"], execName: nil)
+        // A timer keeps the run loop alive; without a source run(until:) would return at once.
+        let keepAlive = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { _ in }
+        defer { keepAlive.invalidate() }
+        let deadline = Date().addingTimeInterval(4)
+        while view.process.running, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        if view.process.running { view.terminate() }
+        return String(decoding: (try? Data(contentsOf: out)) ?? Data(), as: UTF8.self)
     }
 }

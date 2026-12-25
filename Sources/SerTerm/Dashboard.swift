@@ -114,6 +114,9 @@ struct DashboardView: View {
     let onOpenTool: (Project, SessionKind, LaunchMode) -> Void
     /// Pre-computed git status for offscreen rendering (`--render-dashboard`); nil in the app.
     var previewGit: [String: GitInfo]? = nil
+    /// nil hides the "Uzak Mac'ler" section (offscreen render).
+    var onOpenRemote: ((RemoteTarget) -> Void)? = nil
+    var onRemoteKeySetup: ((_ user: String, _ host: String) -> Void)? = nil
 
     private var gitStatus: [String: GitInfo] { previewGit ?? model.git }
 
@@ -154,6 +157,9 @@ struct DashboardView: View {
         let all = allProjects
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let onOpenRemote, let onRemoteKeySetup {
+                    RemoteMacsSection(onOpen: onOpenRemote, onSetup: onRemoteKeySetup)
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 14) {
                     Text("Projeler").font(.system(size: 20, weight: .bold))
                     filterChip("Tümü", count: all.count, tint: .secondary, .all)

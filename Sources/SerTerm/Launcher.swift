@@ -64,8 +64,14 @@ enum Launcher {
 
     /// POSIX single-quote escaping safe for paths/arguments containing spaces, quotes, `$`, backticks, etc.
     static func shellQuote(_ value: String) -> String {
-        let escaped = value.replacingOccurrences(of: "'", with: "'\\''")
-        return "'\(escaped)'"
+        // Per Unicode scalar: Foundation's replace would treat `'` + U+0301 as one character and skip it.
+        var quoted = String.UnicodeScalarView()
+        quoted.append("'")
+        for scalar in value.unicodeScalars {
+            if scalar == "'" { quoted.append(contentsOf: "'\\''".unicodeScalars) } else { quoted.append(scalar) }
+        }
+        quoted.append("'")
+        return String(quoted)
     }
 
     /// Encodes a project path the same way Claude Code names directories in `~/.claude/projects/`:

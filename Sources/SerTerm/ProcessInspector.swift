@@ -65,6 +65,14 @@ enum ProcessInspector {
         return nil
     }
 
+    /// True when `/usr/bin/ssh` is in the PTY's foreground process group (remote tabs).
+    static func foregroundRunsSSH(ptyMasterFD fd: Int32) -> Bool {
+        guard fd >= 0 else { return false }
+        let pgid = tcgetpgrp(fd)
+        guard pgid > 0 else { return false }
+        return ([pgid] + pidsInProcessGroup(pgid)).contains { processPath(forPID: $0) == "/usr/bin/ssh" }
+    }
+
     static func detectTool(forPID pid: pid_t) -> CLITool? {
         let path = processPath(forPID: pid)
         let name = processName(forPID: pid)

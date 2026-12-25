@@ -1,0 +1,591 @@
+import AppKit
+import Foundation
+import os
+import SwiftUI
+import SystemConfiguration
+
+// MARK: - Validation (host, user and paths are untrusted)
+
+enum RemoteHostPolicy {
+    /// Letters, digits, `.`, `_` and `-`; no leading `-` (ssh would read it as an option), at most 64.
+    static func isValidUser(_ user: String) -> Bool {
+        guard (1...64).contains(user.unicodeScalars.count), !user.hasPrefix("-") else { return false }
+        return user.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) }
+    }
+
+    /// Lowercased, without the trailing dot Bonjour adds (`air.local.` → `air.local`).
+    static func normalize(_ host: String) -> String {
+        var h = host.trimmingCharacters(in: .whitespaces).lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        return h
+    }
+
+    /// Allowed targets: names whose last label is `local`, private IPs (RFC 1918, link-local, ULA),
+    /// or hosts already in known_hosts. Anything starting with `-` or holding other characters is refused.
+    static func isAllowedHost(_ host: String, isKnown: (String) -> Bool = knownHostsContains) -> Bool {
+        guard !host.isEmpty, host.unicodeScalars.count <= 253, !host.hasPrefix("-"),
+              host.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || ".-:%".unicodeScalars.contains($0)) })
+        else { return false }
+        if let isPrivate = privateIP(host) { return isPrivate }
+        guard !host.contains(":"), !host.contains("%") else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else { return false }
+        if labels.count >= 2, labels.last?.lowercased() == "local" { return true }
+        return isKnown(host)
+    }
+
+    /// nil when `s` is not an IP literal; otherwise whether it is in a private range.
+    static func privateIP(_ s: String) -> Bool? {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, s, &v4) == 1 {
+            let b = withUnsafeBytes(of: v4) { Array($0) }
+            return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+        }
+        // A scope id (`fe80::1%en0`) is only meaningful on link-local addresses.
+        let parts = s.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+        var v6 = in6_addr()
+        guard inet_pton(AF_INET6, String(parts[0]), &v6) == 1 else { return nil }
+        let b = withUnsafeBytes(of: v6) { Array($0) }
+        let linkLocal = b[0] == 0xFE && (b[1] & 0xC0) == 0x80
+        let ula = (b[0] & 0xFE) == 0xFC
+        if parts.count == 2 {
+            return linkLocal && !parts[1].isEmpty && parts[1].unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
+        }
+        return linkLocal || ula
+    }
+
+    /// `ssh-keygen -F` also matches hashed known_hosts entries.
+    static func knownHostsContains(_ host: String) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        p.arguments = ["-F", host]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    /// Rejects control and format characters (bidi overrides, zero-width) in text shown or used as a path.
+    static func isPlainText(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { ![.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
+    }
+}
+
+// MARK: - ssh invocations
+
+struct RemoteTarget: Equatable, Sendable {
+    enum Mode: String, Sendable { case claude, shell }
+    let user: String
+    let host: String
+    let directory: String
+    let mode: Mode
+
+    var name: String { (directory as NSString).lastPathComponent }
+    var shortHost: String { host.hasSuffix(".local") ? String(host.dropLast(6)) : host }
+}
+
+struct RemoteProject: Equatable, Identifiable, Sendable {
+    let path: String
+    let lastUsed: Date
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+}
+
+enum RemoteSSH {
+    static let log = Logger(subsystem: "com.serhad.serterm", category: "remote")
+    static let ssh = "/usr/bin/ssh"
+    static let noForwarding = ["-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes"]
+    static let strict = ["-o", "StrictHostKeyChecking=yes"]
+    /// ssh expands `~`; `%C` hashes host, user and port. ~/.ssh/config is never touched.
+    static let controlPath = "ControlPath=~/.ssh/umayworks-%C"
+
+    /// Listing reuses a running master (ControlMaster=no) but never starts one: a backgrounded
+    /// ControlPersist master would inherit the output pipe and keep it open for 10 minutes.
+    static func listArguments(user: String, host: String) -> [String] {
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T"] + strict + noForwarding
+            + ["-o", "ControlMaster=no", "-o", controlPath, "--", "\(user)@\(host)", "/bin/sh -s"]
+    }
+
+    static func sessionArguments(_ t: RemoteTarget) -> [String] {
+        ["-t"] + strict + noForwarding
+            + ["-o", "ControlMaster=auto", "-o", controlPath, "-o", "ControlPersist=10m", "-o", "ConnectTimeout=10",
+               "--", "\(t.user)@\(t.host)", remoteCommand(directory: t.directory, mode: t.mode)]
+    }
+
+    /// The remote login shell (zsh, bash, fish or tcsh) parses this string, so the single-quoted body holds
+    /// no `'`, `!` or `\`, and the folder travels as base64 (`[A-Za-z0-9+/=]` only).
+    static func remoteCommand(directory: String, mode: RemoteTarget.Mode) -> String {
+        let b64 = Data(directory.utf8).base64EncodedString()
+        let run = mode == .claude ? "exec /bin/zsh -lic \"claude; exec /bin/zsh -l\"" : "exec /bin/zsh -l"
+        return "/bin/sh -c 'd=$(printf %s \(b64) | /usr/bin/base64 -D) || exit 1; cd -- \"$d\" || exit 1; \(run)'"
+    }
+
+    /// Fixed local wrapper; the ssh arguments arrive as `"$@"`, never through a shell string.
+    /// Exit 255 offers a reconnect, except when the host key changed or is unknown.
+    static let sessionWrapper = """
+    log=$(/usr/bin/mktemp -t umayworks-ssh) || exit 1
+    trap '/bin/rm -f "$log"' EXIT
+    while :; do
+      : > "$log"
+      /usr/bin/ssh -E "$log" "$@"
+      rc=$?
+      [ "$rc" -eq 255 ] || exit "$rc"
+      /bin/cat "$log"
+      if /usr/bin/grep -q "IDENTIFICATION HAS CHANGED" "$log"; then
+        printf '\\n\\033[1;31mSunucu anahtarı değişmiş.\\033[0m Bu bir saldırı belirtisi olabilir; yeniden bağlanılmayacak.\\n'
+        printf 'Nedenini biliyorsanız (Mac yeniden kuruldu vb.) eski anahtarı known_hosts dosyasından kendiniz silin.\\n'
+        printf 'Kapatmak için Enter. '
+        read -r _
+        exit 255
+      fi
+      if /usr/bin/grep -q "Host key verification failed" "$log"; then
+        printf '\\nBu Mac henüz tanınmıyor. Önce Uzak Mac listesinde "Anahtarı kur" düğmesini kullanın.\\nKapatmak için Enter. '
+        read -r _
+        exit 255
+      fi
+      printf '\\nBağlantı kurulamadı ya da koptu. Yeniden bağlan: Enter (kapatmak için Ctrl-D) '
+      read -r _ || exit 255
+    done
+    """
+
+    /// Key setup: the user confirms the host key and types the password in the tab (TOFU happens only here).
+    static let setupWrapper = """
+    k="$HOME/.ssh/id_ed25519"
+    if [ ! -f "$k" ]; then
+      /usr/bin/ssh-keygen -t ed25519 -f "$k" || exit 1
+    fi
+    /usr/bin/ssh-copy-id -i "$k.pub" -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -- "$1"
+    if [ $? -eq 0 ]; then
+      printf "\\nAnahtar kuruldu. Artık listeden şifresiz bağlanabilirsiniz.\\n"
+    else
+      printf "\\nAnahtar kurulamadı.\\n"
+    fi
+    printf "Kapatmak için Enter. "
+    read -r _
+    """
+
+    static func sessionLaunchSpec(_ t: RemoteTarget) -> ShellLaunchSpec {
+        ensureSSHDirectory()
+        return ShellLaunchSpec(executable: "/bin/sh", arguments: ["-c", sessionWrapper, "umayworks-ssh"] + sessionArguments(t),
+                               workingDirectory: FileManager.userHome.path, environment: Launcher.shellEnvironment())
+    }
+
+    static func setupLaunchSpec(user: String, host: String) -> ShellLaunchSpec {
+        ensureSSHDirectory()
+        return ShellLaunchSpec(executable: "/bin/sh", arguments: ["-c", setupWrapper, "umayworks-setup", "\(user)@\(host)"],
+                               workingDirectory: FileManager.userHome.path, environment: Launcher.shellEnvironment())
+    }
+
+    /// The control socket cannot bind without ~/.ssh.
+    static func ensureSSHDirectory() {
+        let dir = FileManager.userHome.appendingPathComponent(".ssh")
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+    }
+
+    /// Runs remotely via `sh -s`. Prints `mtime<TAB>path` for existing folders: keys of `projects` in
+    /// ~/.claude.json only (the rest of that file holds account data), else the `cwd` of the newest session file.
+    static let listScript = #"""
+    emit() {
+      [ -d "$1" ] || return 0
+      e=$(printf %s "$1" | tr -c 'A-Za-z0-9' '-')
+      m=$(stat -f %m "$HOME/.claude/projects/$e" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)
+      printf '%s\t%s\n' "$m" "$1"
+    }
+    found=0
+    if [ -f "$HOME/.claude.json" ] && command -v plutil >/dev/null 2>&1; then
+      keys=$(plutil -extract projects raw -o - "$HOME/.claude.json" 2>/dev/null) && {
+        while IFS= read -r p; do
+          case "$p" in /*) emit "$p"; found=1 ;; esac
+        done <<EOF
+    $keys
+    EOF
+      }
+    fi
+    if [ "$found" = 0 ]; then
+      for d in "$HOME"/.claude/projects/*/; do
+        [ -d "$d" ] || continue
+        j=$(ls -t "$d"*.jsonl 2>/dev/null | head -n 1)
+        [ -n "$j" ] || continue
+        p=$(grep -m 1 -o '"cwd":"[^"]*"' "$j" | head -n 1 | sed 's/^"cwd":"//; s/"$//')
+        case "$p" in /*) emit "$p" ;; esac
+      done
+    fi
+    exit 0
+    """#
+
+    /// Pure: `mtime<TAB>path` lines to projects, newest first. Drops relative paths, control/bidi characters and duplicates.
+    static func parseProjectList(_ output: String) -> [RemoteProject] {
+        var newest: [String: Double] = [:]
+        for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            guard parts.count == 2, let mtime = Double(parts[0]) else { continue }
+            var path = String(parts[1])
+            while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+            guard path.hasPrefix("/"), RemoteHostPolicy.isPlainText(path) else { continue }
+            newest[path] = max(newest[path] ?? 0, mtime)
+        }
+        return newest
+            .map { RemoteProject(path: $0.key, lastUsed: Date(timeIntervalSince1970: $0.value)) }
+            .sorted { ($0.lastUsed, $1.path) > ($1.lastUsed, $0.path) }
+    }
+
+    enum ListResult: Equatable {
+        case projects([RemoteProject])
+        case noProjects, needsSetup, unreachable, hostKeyChanged
+        case failed
+
+        var message: String {
+            switch self {
+            case .projects: return ""
+            case .noProjects: return "Bu Mac'te Claude projesi yok"
+            case .needsSetup: return "Bağlantı kurulmadı / Anahtarı kur"
+            case .unreachable: return "Ulaşılamıyor (Mac açık mı? Sistem Ayarları › Gizlilik ve Güvenlik › Yerel Ağ'da UmayWorks izinli mi?)"
+            case .hostKeyChanged: return "Sunucu anahtarı değişmiş"
+            case .failed: return "Bağlantı hatası"
+            }
+        }
+
+        /// For os_log; never includes paths.
+        var logLabel: String {
+            if case .projects(let p) = self { return "ok(\(p.count))" }
+            return "\(self)"
+        }
+    }
+
+    static func classify(exitCode: Int32, stdout: String, stderr: String) -> ListResult {
+        if exitCode == 0 {
+            let list = parseProjectList(stdout)
+            return list.isEmpty ? .noProjects : .projects(list)
+        }
+        if stderr.contains("IDENTIFICATION HAS CHANGED") { return .hostKeyChanged }
+        if ["Permission denied", "Host key verification failed", "No more authentication methods"].contains(where: stderr.contains) {
+            return .needsSetup
+        }
+        if ["timed out", "No route to host", "Could not resolve", "Connection refused", "Network is unreachable",
+            "Host is down", "Name or service not known", "nodename nor servname"].contains(where: stderr.contains) {
+            return .unreachable
+        }
+        return .failed
+    }
+
+    /// Lists the Claude projects on `host`. Off the main thread; killed after 20 s.
+    static func fetchProjects(user: String, host: String) async -> ListResult {
+        ensureSSHDirectory()
+        let result: ListResult = await Task.detached(priority: .userInitiated) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: ssh)
+            p.arguments = listArguments(user: user, host: host)
+            let input = Pipe(), output = Pipe()
+            // stderr goes to an unlinked temp file, so a chatty ssh can never block on a full pipe.
+            let errURL = FileManager.default.temporaryDirectory.appendingPathComponent("umayworks-ssh-\(UUID().uuidString)")
+            guard FileManager.default.createFile(atPath: errURL.path, contents: nil),
+                  let errors = try? FileHandle(forUpdating: errURL) else { return ListResult.failed }
+            try? FileManager.default.removeItem(at: errURL)
+            defer { try? errors.close() }
+            p.standardInput = input
+            p.standardOutput = output
+            p.standardError = errors
+            guard (try? p.run()) != nil else { return ListResult.failed }
+            input.fileHandleForWriting.write(Data(listScript.utf8))
+            try? input.fileHandleForWriting.close()
+            let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: killer)
+            let outData = output.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            killer.cancel()
+            try? errors.seek(toOffset: 0)
+            let errData = (try? errors.readToEnd()) ?? Data()
+            return classify(exitCode: p.terminationStatus, stdout: String(decoding: outData, as: UTF8.self),
+                            stderr: String(decoding: errData, as: UTF8.self))
+        }.value
+        log.notice("list \(host, privacy: .public): \(result.logLabel, privacy: .public)")
+        return result
+    }
+
+    /// `launchctl print` exits 0 only while sshd is loaded, i.e. Remote Login is on.
+    static func isRemoteLoginOn() async -> Bool {
+        await Task.detached(priority: .utility) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            p.arguments = ["print", "system/com.openssh.sshd"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return false }
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }.value
+    }
+}
+
+// MARK: - Model (Bonjour discovery, per-host user, listing state)
+
+@MainActor
+final class RemoteMacsModel: NSObject, ObservableObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    struct Mac: Identifiable, Equatable {
+        let host: String
+        var title: String
+        var id: String { host }
+    }
+
+    enum HostState: Equatable { case idle, loading, done(RemoteSSH.ListResult) }
+
+    /// Shared so fetched project lists survive the dashboard being torn down on tab switches.
+    static let shared = RemoteMacsModel()
+    static let usersKey = "serterm.remoteUsers"
+    static let manualKey = "serterm.remoteManualHosts"
+
+    @Published private(set) var discovered: [Mac] = []
+    @Published private(set) var manual: [String] = UserDefaults.standard.stringArray(forKey: manualKey) ?? []
+    @Published private(set) var states: [String: HostState] = [:]
+    @Published private(set) var remoteLoginOn: Bool?
+
+    private var browser: NetServiceBrowser?
+    private var resolving: [NetService] = []
+    private let localHost: String? = SCDynamicStoreCopyLocalHostName(nil).map { RemoteHostPolicy.normalize("\($0 as String).local") }
+
+    var macs: [Mac] {
+        var seen = Set(discovered.map(\.host))
+        return discovered + manual.filter { seen.insert($0).inserted }.map { Mac(host: $0, title: $0) }
+    }
+
+    func start() {
+        Task { remoteLoginOn = await RemoteSSH.isRemoteLoginOn() }
+        guard browser == nil else { return }
+        let b = NetServiceBrowser()
+        b.delegate = self
+        b.searchForServices(ofType: "_ssh._tcp.", inDomain: "local.")
+        browser = b
+    }
+
+    func stop() {
+        browser?.stop()
+        browser = nil
+        resolving.forEach { $0.stop() }
+        resolving = []
+    }
+
+    func user(for host: String) -> String {
+        (UserDefaults.standard.dictionary(forKey: Self.usersKey) as? [String: String])?[host] ?? NSUserName()
+    }
+
+    func setUser(_ user: String, for host: String) {
+        var all = UserDefaults.standard.dictionary(forKey: Self.usersKey) as? [String: String] ?? [:]
+        all[host] = user
+        UserDefaults.standard.set(all, forKey: Self.usersKey)
+        objectWillChange.send()
+    }
+
+    /// Returns false when the host is not allowed (see RemoteHostPolicy.isAllowedHost).
+    func addManual(_ raw: String) -> Bool {
+        let host = RemoteHostPolicy.normalize(raw)
+        guard RemoteHostPolicy.isAllowedHost(host), host != localHost else { return false }
+        if !manual.contains(host) {
+            manual.append(host)
+            UserDefaults.standard.set(manual, forKey: Self.manualKey)
+        }
+        return true
+    }
+
+    func removeManual(_ host: String) {
+        manual.removeAll { $0 == host }
+        UserDefaults.standard.set(manual, forKey: Self.manualKey)
+    }
+
+    func refresh(_ host: String) {
+        let user = user(for: host)
+        guard RemoteHostPolicy.isValidUser(user), RemoteHostPolicy.isAllowedHost(host) else {
+            states[host] = .done(.failed)
+            return
+        }
+        states[host] = .loading
+        Task { states[host] = .done(await RemoteSSH.fetchProjects(user: user, host: host)) }
+    }
+
+    // NetService callbacks arrive on the main run loop, where the browser was scheduled.
+    nonisolated func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        MainActor.assumeIsolated {
+            service.delegate = self
+            resolving.append(service)
+            service.resolve(withTimeout: 5)
+        }
+    }
+
+    nonisolated func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        MainActor.assumeIsolated {
+            discovered.removeAll { $0.title == service.name }
+        }
+    }
+
+    nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
+        MainActor.assumeIsolated {
+            resolving.removeAll { $0 === sender }
+            guard let name = sender.hostName else { return }
+            let host = RemoteHostPolicy.normalize(name)
+            guard host != localHost, RemoteHostPolicy.isAllowedHost(host, isKnown: { _ in false }),
+                  !discovered.contains(where: { $0.host == host }) else { return }
+            let title = RemoteHostPolicy.isPlainText(sender.name) ? sender.name : host
+            discovered.append(Mac(host: host, title: title))
+            discovered.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+    }
+
+    nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        MainActor.assumeIsolated { resolving.removeAll { $0 === sender } }
+    }
+}
+
+// MARK: - View (Dashboard section)
+
+struct RemoteMacsSection: View {
+    @ObservedObject private var model = RemoteMacsModel.shared
+    let onOpen: (RemoteTarget) -> Void
+    let onSetup: (_ user: String, _ host: String) -> Void
+
+    @ViewState private var manualHost = ""
+    @ViewState private var manualError = false
+    @ViewState private var setupHost: String?
+    /// Collapsed by default; Bonjour browses only while the section is open and on screen.
+    @AppStorage("serterm.remoteExpanded") private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Text("Uzak Mac'ler").font(.system(size: 20, weight: .bold))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Uzak Mac'leri gizle" : "Uzak Mac'leri göster")
+                Spacer()
+                if expanded {
+                    TextField("ad.local ya da IP", text: $manualHost)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 170)
+                        .onSubmit(addManual)
+                    Button("Ekle", action: addManual).disabled(manualHost.isEmpty)
+                }
+            }
+            if expanded { content }
+        }
+        .onAppear { if expanded { model.start() } }
+        .onDisappear { model.stop() }
+        .onChange(of: expanded) { _, open in open ? model.start() : model.stop() }
+        .alert("Anahtarı kur", isPresented: Binding(get: { setupHost != nil }, set: { if !$0 { setupHost = nil } })) {
+            Button("Devam") {
+                if let host = setupHost { onSetup(model.user(for: host), host) }
+                setupHost = nil
+            }
+            Button("Vazgeç", role: .cancel) { setupHost = nil }
+        } message: {
+            Text("Şifrenizi yalnızca kendi Mac'iniz olduğundan eminseniz girin. Yeni sekmede sunucu anahtarını onaylamanız ve o Mac'in şifresini bir kez girmeniz istenecek.")
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+            if manualError {
+                Text("Yalnızca .local adları, yerel ağ IP'leri ya da known_hosts'taki sunucular eklenebilir.")
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+            }
+            thisMacRow
+            if model.macs.isEmpty {
+                Text("Aynı ağda Uzaktan Giriş'i açık bir Mac bulunamadı.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            ForEach(model.macs) { mac in
+                hostCard(mac)
+            }
+    }
+
+    private var thisMacRow: some View {
+        HStack(spacing: 8) {
+            Circle().fill(model.remoteLoginOn == true ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
+            Text(model.remoteLoginOn == nil ? "Bu Mac: Uzaktan Giriş kontrol ediliyor…"
+                 : "Bu Mac: Uzaktan Giriş \(model.remoteLoginOn == true ? "açık" : "kapalı")")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            if model.remoteLoginOn == false {
+                Button("Paylaşma ayarlarını aç") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .controlSize(.small)
+                .help("Diğer Mac'lerin bu Mac'e bağlanması için Uzaktan Giriş'i kendiniz açın.")
+            }
+        }
+    }
+
+    private func hostCard(_ mac: RemoteMacsModel.Mac) -> some View {
+        let user = Binding(get: { model.user(for: mac.host) }, set: { model.setUser($0, for: mac.host) })
+        let userValid = RemoteHostPolicy.isValidUser(user.wrappedValue)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "network").foregroundStyle(.secondary)
+                Text(mac.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                if mac.title != mac.host {
+                    Text(mac.host).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
+                }
+                Spacer()
+                TextField("Kullanıcı", text: user)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                    .foregroundStyle(userValid ? Color.primary : Color.orange)
+                    .help("Bu Mac'teki kullanıcı adı")
+                Button("Projeleri getir") { model.refresh(mac.host) }
+                    .disabled(!userValid || model.states[mac.host] == .loading)
+                Button("Anahtarı kur") { setupHost = mac.host }
+                    .disabled(!userValid)
+                if model.manual.contains(mac.host) {
+                    Button { model.removeManual(mac.host) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .help("Listeden kaldır")
+                }
+            }
+            switch model.states[mac.host] ?? .idle {
+            case .idle:
+                EmptyView()
+            case .loading:
+                ProgressView().controlSize(.small)
+            case .done(.projects(let projects)):
+                ForEach(projects) { project in
+                    projectRow(project, user: user.wrappedValue, host: mac.host)
+                }
+            case .done(let other):
+                Text(other.message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(other == .noProjects ? Color.secondary : Color.orange)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+    }
+
+    private func projectRow(_ project: RemoteProject, user: String, host: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 16)
+            Text(project.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+            Text(project.path).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(ProjectScanner.relativeModifiedString(for: project.lastUsed)).font(.system(size: 11)).foregroundStyle(.tertiary)
+            Button("Claude ile başlat") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .claude)) }
+                .controlSize(.small)
+            Button("Terminal") { onOpen(RemoteTarget(user: user, host: host, directory: project.path, mode: .shell)) }
+                .controlSize(.small)
+        }
+    }
+
+    private func addManual() {
+        manualError = !model.addManual(manualHost)
+        if !manualError { manualHost = "" }
+    }
+}

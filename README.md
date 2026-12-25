@@ -72,6 +72,13 @@
 - `umayworks://tab/<UUID>` adresi UmayWorks'ü öne getirir ve o sekmeyi seçer. Sekme yoksa yalnızca uygulama öne gelir.
 - Ayrıntılı durum yalnızca UmayWorks'ün başlattığı Claude sekmelerinde vardır: bu sekmeler `claude --settings` ile, yalnızca o oturuma ait hook'larla açılır ve `~/.claude/settings.json` değiştirilmez. Antigravity ve elle yazılan `claude` için yalnızca *Çalışıyor / Bekliyor* gösterilir.
 
+**Uzak Mac'ler**
+- Ana ekrandaki *Uzak Mac'ler* bölümü açıkken aynı ağda Uzaktan Giriş'i açık Mac'ler (Bonjour `_ssh._tcp`) listelenir. Liste dışındaki bir Mac yalnızca `.local` adıyla, yerel ağ IP'siyle ya da `known_hosts`'ta kayıtlıysa elle eklenebilir.
+- *Projeleri getir*, o Mac'teki Claude projelerini SSH ile okur: `~/.claude.json` dosyasından yalnızca proje klasörlerinin adları alınır. *Claude ile başlat* ve *Terminal* yeni bir sekmede o Mac'e bağlanır, proje klasörüne geçer ve `claude`'u başlatır. Uzak sekmede ⌘T aynı Mac ve klasörde yeni bir sekme açar. Bağlantı 10 dakika paylaşılır.
+- İlk kurulum için *Anahtarı kur*: gerekirse `ssh-keygen` ile anahtar oluşturur ve `ssh-copy-id` ile karşı Mac'e kopyalar. Sunucu anahtarını ve şifreyi sekmede siz onaylarsınız; UmayWorks şifre ya da anahtar saklamaz. Sunucu anahtarı değişirse yeniden bağlanmaz, uyarı gösterir.
+- Diğer Mac'in buraya bağlanabilmesi için bu Mac'te Sistem Ayarları › Genel › Paylaşma › Uzaktan Giriş'i kendiniz açın; UmayWorks bu ayarı değiştirmez.
+- Uzak Claude sekmeleri notch'ta görünmez ve sekme kapatılırken `/exit` gönderilmez.
+
 **Kullanım göstergeleri**
 - Claude, Codex, Antigravity ve Gemini için **5 saatlik** ve **haftalık** pencerede kalan kotayı gösteren halka göstergeler.
 - Göstergenin üzerine gelince kalan yüzde ve sıfırlanmaya kalan süre görünür (ör. *Kalan %86 · 3 sa 23 dk sonra sıfırlanır*).
@@ -191,7 +198,7 @@ Veri 3 dakikada bir ve paneldeki ↻ düğmesiyle yenilenir. `SerTerm --usage-pr
 
 ## Gizlilik
 
-- Telemetri yok. Ağ istekleri: Claude kotası için `api.anthropic.com`, açılışta sürüm kontrolü için `raw.githubusercontent.com` ve güncelleme indirilirken `github.com`.
+- Telemetri yok. Ağ istekleri: Claude kotası için `api.anthropic.com`, açılışta sürüm kontrolü için `raw.githubusercontent.com` ve güncelleme indirilirken `github.com`. Uzak Mac'ler bölümü açıkken yerel ağda Bonjour taraması yapılır; SSH bağlantısı yalnızca seçtiğiniz Mac'e kurulur.
 - Notch durumu için Claude hook'ları her olayı geçici klasördeki (`$TMPDIR/umayworks-status/`) sekmeye ait bir dosyaya yazar. UmayWorks bunlardan proje adlarını, son işlemi ve kotaları içeren `~/Library/Application Support/UmayWorks/notch.json` dosyasını üretir. Bu dosyalar bilgisayardan çıkmaz.
 - Claude oturum anahtarı yalnızca bu istekte kullanılır. Hiçbir yere kaydedilmez, gösterilmez ya da log'a yazılmaz. macOS ilk seferde Anahtar Zinciri erişimi için izin isteyebilir.
 - CodexBar çıktısından yalnızca sağlayıcı adı, yüzdeler, pencere süreleri ve sıfırlanma zamanları okunur. Hesap e-postası ve kimlik bilgileri hiçbir zaman çözümlenmez, gösterilmez ve saklanmaz.

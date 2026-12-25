@@ -55,6 +55,12 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <string>UmayWorks</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ssh._tcp</string>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>UmayWorks, Uzak Mac'ler bölümünde aynı ağdaki Uzaktan Giriş'i açık Mac'leri bulmak için yerel ağı tarar.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
