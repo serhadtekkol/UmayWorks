@@ -78,6 +78,7 @@
 - Sağdaki projeler panelinin üstünde *Bu Mac* ve her uzak Mac için bir sekme vardır. Yeşil nokta o Mac'in şu an ağda göründüğünü gösterir (Bonjour ya da 22 numaralı port). Uzak sekmede o Mac'in projeleri listelenir ve aranabilir; her projede Terminal, Claude ve Antigravity düğmeleri vardır (yeni oturum ya da son konuşmaya devam). Açık oturumu olan proje işaretlenir, seçili sekmedeki *aktif* yazar.
 - İlk kurulum için *Anahtarı kur*: gerekirse `ssh-keygen` ile anahtar oluşturur ve `ssh-copy-id` ile karşı Mac'e kopyalar. Sunucu anahtarını ve şifreyi sekmede siz onaylarsınız; UmayWorks şifre ya da anahtar saklamaz. Anahtarın parolası varsa macOS Anahtar Zinciri'ne kaydedilir (`ssh-add --apple-use-keychain`), proje listesi bu sayede parola sormadan çalışır. Sunucu anahtarı değişirse yeniden bağlanmaz, uyarı gösterir.
 - Diğer Mac'in buraya bağlanabilmesi için bu Mac'te Sistem Ayarları › Genel › Paylaşma › Uzaktan Giriş'i kendiniz açın; UmayWorks bu ayarı değiştirmez.
+- SSH oturumunda karşı Mac'in Anahtar Zinciri kilitli olduğundan Claude girişi okunamaz; uzak Claude başlatılmadan önce kilitliyse karşı Mac'in giriş şifresi bir kez sorulur (`security unlock-keychain`). Şifre UmayWorks'e gelmez, doğrudan karşı Mac'teki `security` komutuna girilir.
 - Uzak Claude sekmeleri notch'ta görünmez ve sekme kapatılırken `/exit` gönderilmez.
 
 **Kullanım göstergeleri**

@@ -133,8 +133,16 @@ enum RemoteSSH {
     static func remoteCommand(directory: String, mode: RemoteTarget.Mode) -> String {
         let b64 = Data(directory.utf8).base64EncodedString()
         let run = mode.command.map { "exec /bin/zsh -lic \"\($0); exec /bin/zsh -l\"" } ?? "exec /bin/zsh -l"
-        return "/bin/sh -c 'd=$(printf %s \(b64) | /usr/bin/base64 -D) || exit 1; cd -- \"$d\" || exit 1; \(run)'"
+        // Over SSH the login Keychain is locked, so Claude cannot read its sign-in and asks to log in again.
+        let unlock = mode == .claude || mode == .claudeContinue ? keychainUnlock : ""
+        return "/bin/sh -c 'd=$(printf %s \(b64) | /usr/bin/base64 -D) || exit 1; cd -- \"$d\" || exit 1; \(unlock)\(run)'"
     }
+
+    /// Asks for the remote Mac's login password only while its Keychain is locked (exit 36 over SSH).
+    /// No `!` here: tcsh expands it even inside single quotes.
+    static let keychainUnlock = "/usr/bin/security show-keychain-info login.keychain-db >/dev/null 2>&1 || { "
+        + "echo \"Claude girişi için bu Mac’in Anahtar Zinciri kilidi açılıyor (giriş şifresi):\"; "
+        + "/usr/bin/security unlock-keychain login.keychain-db; }; "
 
     /// Fixed local wrapper; the ssh arguments arrive as `"$@"`, never through a shell string.
     /// Exit 255 offers a reconnect, except when the host key changed or is unknown.
